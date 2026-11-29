@@ -42,8 +42,8 @@ export function ExportModal({
               {error
                 ? 'Export Failed'
                 : isExporting
-                  ? `Exporting 1080p HD Video... (${progress}%)`
-                  : '1080p HD Export Ready'}
+                  ? `Rendering 1080p Full HD Video... (${progress}%)`
+                  : '1080p Full HD Export Ready'}
             </h2>
             <p className="mt-1 text-xs text-zinc-400">
               {error ? error : phase}

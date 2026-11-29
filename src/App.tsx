@@ -7,6 +7,7 @@ import {
   type ChangeEvent,
 } from 'react';
 import {
+  AlertTriangle,
   Eraser,
   Film,
   Move,
@@ -14,12 +15,13 @@ import {
   Sliders,
   Smile,
   Sparkles,
+  Trash2,
   Type as TypeIcon,
   Wand2,
   X,
 } from 'lucide-react';
 import {ExportModal} from './components/ExportModal';
-import {Header} from './components/Header';
+import {Header, type ProjectSaveStatus} from './components/Header';
 import {MediaSidebar} from './components/MediaSidebar';
 import {PreviewCanvasPlayer} from './components/PreviewCanvasPlayer';
 import {RightEditorPanel} from './components/RightEditorPanel';
@@ -62,6 +64,13 @@ import {
   type WatermarkCorner,
 } from './utils/effectCatalog';
 import {exportEditedVideo} from './utils/exportVideo';
+import {
+  clearProjectFromIndexedDB,
+  hasPersistableProjectContent,
+  loadProjectFromIndexedDB,
+  saveProjectToIndexedDB,
+  type PersistedProjectState,
+} from './utils/projectStorage';
 import {
   BUILT_IN_SFX_LIST,
   generateBuiltInSfxAsset,
@@ -277,11 +286,21 @@ export default function App() {
   );
   const [exportFilename, setExportFilename] = useState('jit-video-export.webm');
 
+  // IndexedDB Auto-Save & Project Wipe State
+  const [saveStatus, setSaveStatus] = useState<ProjectSaveStatus>('idle');
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureRawFrameRef = useRef<(() => string | null) | null>(null);
   const urlsRef = useRef<Set<string>>(new Set());
   const exportAbortRef = useRef<AbortController | null>(null);
+  const blobCacheRef = useRef<Map<string, Blob>>(new Map());
+  const hasHydratedRef = useRef(false);
+  const skipNextSaveRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const currentTimeRef = useRef(0);
+  currentTimeRef.current = currentTime;
 
   // 30-State Undo / Redo History Engine
   const initialSnapshotRef = useRef<EditorHistorySnapshot | null>(null);
@@ -495,6 +514,241 @@ export default function App() {
     applyHistorySnapshot,
     syncHistoryFlags,
   ]);
+
+  const hasProjectData = useMemo(
+    () =>
+      hasPersistableProjectContent({
+        videoClips,
+        effectItems,
+        overlayLayers,
+        audioClips,
+        textOverlays,
+        mediaAssets,
+        audioAssets,
+      }),
+    [
+      videoClips,
+      effectItems,
+      overlayLayers,
+      audioClips,
+      textOverlays,
+      mediaAssets,
+      audioAssets,
+    ]
+  );
+
+  const persistPayload = useMemo<PersistedProjectState>(
+    () => ({
+      videoClips,
+      effectItems,
+      overlayLayers,
+      audioClips,
+      textOverlays,
+      mediaAssets,
+      audioAssets,
+      aspectRatio,
+      fitMode,
+      filters,
+      motionTransform,
+      mainBgRemoval,
+      audioSettings,
+      beatSync,
+      currentTime: currentTimeRef.current,
+      updatedAt: 0,
+    }),
+    [
+      videoClips,
+      effectItems,
+      overlayLayers,
+      audioClips,
+      textOverlays,
+      mediaAssets,
+      audioAssets,
+      aspectRatio,
+      fitMode,
+      filters,
+      motionTransform,
+      mainBgRemoval,
+      audioSettings,
+      beatSync,
+    ]
+  );
+
+  const latestPersistPayloadRef = useRef<PersistedProjectState>(persistPayload);
+  latestPersistPayloadRef.current = persistPayload;
+
+  // Restore saved project & media blobs from IndexedDB on load
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const saved = await loadProjectFromIndexedDB(
+        blobCacheRef.current,
+        (url) => urlsRef.current.add(url)
+      );
+      if (cancelled) return;
+      if (saved) {
+        isRestoringHistoryRef.current = true;
+        skipNextSaveRef.current = true;
+        if (historyDebounceRef.current !== null) {
+          window.clearTimeout(historyDebounceRef.current);
+          historyDebounceRef.current = null;
+        }
+        pendingBaseRef.current = null;
+        pendingLatestRef.current = null;
+        historyRef.current = {past: [], future: []};
+        syncHistoryFlags();
+
+        setMediaAssets(saved.mediaAssets ?? []);
+        setAudioAssets(saved.audioAssets ?? []);
+        setVideoClips(saved.videoClips ?? []);
+        setEffectItems(saved.effectItems ?? []);
+        setOverlayLayers(saved.overlayLayers ?? []);
+        setAudioClips(saved.audioClips ?? []);
+        setTextOverlays(saved.textOverlays ?? []);
+        setAspectRatio(saved.aspectRatio ?? '16:9');
+        setFitMode(saved.fitMode ?? 'contain');
+        setFilters(saved.filters ?? DEFAULT_FILTERS);
+        setMotionTransform(saved.motionTransform ?? DEFAULT_MOTION_TRANSFORM);
+        setMainBgRemoval(saved.mainBgRemoval ?? {...DEFAULT_BG_REMOVAL});
+        setAudioSettings(saved.audioSettings ?? DEFAULT_AUDIO_SETTINGS);
+        setBeatSync(saved.beatSync ?? null);
+        setCurrentTime(saved.currentTime ?? 0);
+        setSaveStatus('saved');
+      }
+      hasHydratedRef.current = true;
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [syncHistoryFlags]);
+
+  // Auto-save active project + blobs to IndexedDB every 1.5 seconds
+  useEffect(() => {
+    if (!hasHydratedRef.current) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+
+    setSaveStatus('saving');
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      const payloadToSave: PersistedProjectState = {
+        ...latestPersistPayloadRef.current,
+        currentTime: currentTimeRef.current,
+        updatedAt: Date.now(),
+      };
+      void saveProjectToIndexedDB(payloadToSave, blobCacheRef.current)
+        .then(() => {
+          setSaveStatus('saved');
+        })
+        .catch(() => {
+          setSaveStatus('error');
+        });
+    }, 1500);
+
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [persistPayload]);
+
+  // Flush pending auto-save immediately if tab loses visibility or hides
+  useEffect(() => {
+    const flushPendingAutoSave = () => {
+      if (autoSaveTimerRef.current === null) return;
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+      const payloadToSave: PersistedProjectState = {
+        ...latestPersistPayloadRef.current,
+        currentTime: currentTimeRef.current,
+        updatedAt: Date.now(),
+      };
+      void saveProjectToIndexedDB(payloadToSave, blobCacheRef.current)
+        .then(() => {
+          setSaveStatus('saved');
+        })
+        .catch(() => {
+          setSaveStatus('error');
+        });
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingAutoSave();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', flushPendingAutoSave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', flushPendingAutoSave);
+    };
+  }, []);
+
+  const handleConfirmDeleteProject = useCallback(async () => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (historyDebounceRef.current !== null) {
+      window.clearTimeout(historyDebounceRef.current);
+      historyDebounceRef.current = null;
+    }
+
+    isRestoringHistoryRef.current = true;
+    skipNextSaveRef.current = true;
+    pendingBaseRef.current = null;
+    pendingLatestRef.current = null;
+    historyRef.current = {past: [], future: []};
+    syncHistoryFlags();
+
+    clearMaskCache('main');
+    overlayLayers.forEach((layer) => clearMaskCache(`overlay-${layer.id}`));
+
+    urlsRef.current.forEach((url) => URL.revokeObjectURL(url));
+    urlsRef.current.clear();
+
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setSelectedItem(null);
+    setMediaAssets([]);
+    setAudioAssets([]);
+    setVideoClips([]);
+    setEffectItems([]);
+    setOverlayLayers([]);
+    setAudioClips([]);
+    setTextOverlays([]);
+    setAspectRatio('16:9');
+    setFitMode('contain');
+    setFilters(DEFAULT_FILTERS);
+    setMotionTransform(DEFAULT_MOTION_TRANSFORM);
+    setMainBgRemoval({...DEFAULT_BG_REMOVAL});
+    setBgTargetKey('main');
+    setAudioSettings(DEFAULT_AUDIO_SETTINGS);
+    setBeatSync(null);
+    setBeatError(null);
+    setUploadError(null);
+    if (exportDownloadUrl) {
+      setExportDownloadUrl(null);
+    }
+
+    try {
+      await clearProjectFromIndexedDB(blobCacheRef.current);
+    } catch {
+      // ignore IndexedDB wipe errors
+    }
+
+    setSaveStatus('idle');
+    setDeleteConfirmOpen(false);
+  }, [overlayLayers, exportDownloadUrl, syncHistoryFlags]);
 
   useEffect(() => {
     const activeUrls = urlsRef.current;
@@ -1723,7 +1977,7 @@ export default function App() {
     setSelectedItem(null);
     setExportError(null);
     setExportProgress(0);
-    setExportPhase('Exporting 1080p HD Video... (0%)');
+    setExportPhase('Rendering 1080p Full HD Video... (0%)');
     if (exportDownloadUrl) {
       URL.revokeObjectURL(exportDownloadUrl);
       urlsRef.current.delete(exportDownloadUrl);
@@ -2048,6 +2302,9 @@ export default function App() {
         }}
         landscapeDrawer={landscapeDrawer}
         onToggleLandscapeDrawer={handleToggleLandscapeDrawer}
+        saveStatus={saveStatus}
+        hasProjectData={hasProjectData}
+        onRequestDeleteProject={() => setDeleteConfirmOpen(true)}
       />
 
       <input
@@ -2191,6 +2448,58 @@ export default function App() {
         onCancel={handleCancelExport}
         onClose={() => setExportModalOpen(false)}
       />
+
+      {deleteConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-project-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+        >
+          <div className="w-full max-w-sm rounded-xl border border-zinc-800 bg-[#141820] p-5 shadow-2xl">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <AlertTriangle
+                  className="w-4 h-4 text-rose-400"
+                  aria-hidden="true"
+                />
+              </div>
+              <div className="min-w-0">
+                <h2
+                  id="delete-project-title"
+                  className="text-sm font-semibold text-zinc-100"
+                >
+                  Delete Saved Project?
+                </h2>
+                <p className="mt-1 text-xs text-zinc-400 leading-relaxed">
+                  This permanently removes your timeline clips, effects, text
+                  layers, and stored media blobs from this device.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteConfirmOpen(false)}
+                className="px-3.5 py-2 rounded-lg border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleConfirmDeleteProject();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Delete Project</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

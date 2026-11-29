@@ -1,13 +1,18 @@
 import {
+  CheckCircle2,
   Download,
   Film,
+  Loader2,
   Maximize,
   Minimize,
   SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
 import type {ViewportLayoutMode} from '../hooks/useViewportMode';
 import {JIT_LOGO_URL} from '../utils/effectCatalog';
 import {PWAInstallButton} from './PWAInstallButton';
+
+export type ProjectSaveStatus = 'idle' | 'saving' | 'saved' | 'error';
 
 interface HeaderProps {
   canExport: boolean;
@@ -18,6 +23,9 @@ interface HeaderProps {
   onToggleFullscreen: () => void;
   landscapeDrawer?: 'none' | 'media' | 'tools';
   onToggleLandscapeDrawer?: (drawer: 'media' | 'tools') => void;
+  saveStatus: ProjectSaveStatus;
+  hasProjectData: boolean;
+  onRequestDeleteProject: () => void;
 }
 
 export function Header({
@@ -29,10 +37,39 @@ export function Header({
   onToggleFullscreen,
   landscapeDrawer = 'none',
   onToggleLandscapeDrawer,
+  saveStatus,
+  hasProjectData,
+  onRequestDeleteProject,
 }: HeaderProps) {
   const disabled = !canExport || isExporting;
   const isPortrait = layoutMode === 'mobile-portrait';
   const isLandscape = layoutMode === 'mobile-landscape';
+
+  const saveBadge =
+    saveStatus === 'saving' ? (
+      <span
+        role="status"
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-[10px] sm:text-[11px] font-medium text-amber-300 whitespace-nowrap shrink-0"
+      >
+        <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+        <span>Saving...</span>
+      </span>
+    ) : saveStatus === 'saved' ? (
+      <span
+        role="status"
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] sm:text-[11px] font-medium text-emerald-300 whitespace-nowrap shrink-0"
+      >
+        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+        <span>{isPortrait || isLandscape ? 'Saved' : 'Saved to Device'}</span>
+      </span>
+    ) : saveStatus === 'error' ? (
+      <span
+        role="status"
+        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-500/10 border border-rose-500/30 text-[10px] sm:text-[11px] font-medium text-rose-300 whitespace-nowrap shrink-0"
+      >
+        <span>Save Error</span>
+      </span>
+    ) : null;
 
   return (
     <header
@@ -41,10 +78,10 @@ export function Header({
           ? 'h-[44px] px-2.5'
           : isLandscape
             ? 'h-10 px-3'
-            : 'h-14 px-5 gap-6'
+            : 'h-14 px-5 gap-4'
       }`}
     >
-      {/* Left: Official JIT Logo + Title */}
+      {/* Left: Official JIT Logo + Title + Save Badge */}
       <div className="flex items-center gap-2 min-w-0 shrink">
         <div
           className={`rounded-lg bg-white p-0.5 border border-zinc-700/70 shadow-sm overflow-hidden flex items-center justify-center shrink-0 ${
@@ -68,9 +105,10 @@ export function Header({
         >
           JIT Video Editor
         </h1>
+        {saveBadge}
       </div>
 
-      {/* Right: Landscape Drawers + PWA Install + Full Screen + Export */}
+      {/* Right: Landscape Drawers + Delete Project + PWA Install + Full Screen + Export */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         {isLandscape && onToggleLandscapeDrawer && (
           <>
@@ -103,6 +141,26 @@ export function Header({
           </>
         )}
 
+        {(hasProjectData || saveStatus === 'saved') && (
+          <button
+            type="button"
+            disabled={isExporting}
+            onClick={onRequestDeleteProject}
+            title="Delete saved project and clear device storage"
+            aria-label="Delete Project"
+            className={`inline-flex items-center gap-1.5 rounded-lg border font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+              isPortrait || isLandscape
+                ? 'px-2 py-1 text-[11px]'
+                : 'px-3 py-1.5 text-xs'
+            } border-rose-500/35 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 hover:text-rose-200`}
+          >
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className={isPortrait || isLandscape ? 'hidden sm:inline' : ''}>
+              Delete Project
+            </span>
+          </button>
+        )}
+
         <PWAInstallButton />
 
         <button
@@ -132,7 +190,7 @@ export function Header({
           ) : (
             <>
               <Maximize className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Full Screen</span>
+              <span>{isPortrait ? 'Full' : 'Full Screen'}</span>
             </>
           )}
         </button>
@@ -143,7 +201,7 @@ export function Header({
           onClick={onExportClick}
           title={
             canExport
-              ? 'Render and download edited video'
+              ? 'Render and download edited 1080p HD video'
               : 'Add a video clip to the timeline to export'
           }
           className={`inline-flex items-center gap-1.5 font-medium rounded-lg transition-colors duration-150 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
@@ -159,7 +217,7 @@ export function Header({
           <Download className="w-3.5 h-3.5" aria-hidden="true" />
           <span>
             {isExporting
-              ? 'Exporting...'
+              ? 'Rendering...'
               : isPortrait || isLandscape
                 ? 'Export'
                 : 'Export Video'}

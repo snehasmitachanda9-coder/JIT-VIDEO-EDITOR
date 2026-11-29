@@ -79,14 +79,14 @@ function createHighBitrateRecorder(
   try {
     return new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: 12_000_000,
+      videoBitsPerSecond: 15_000_000,
       audioBitsPerSecond: 192_000,
     });
   } catch {
     try {
       return new MediaRecorder(stream, {
         mimeType,
-        videoBitsPerSecond: 12_000_000,
+        videoBitsPerSecond: 15_000_000,
       });
     } catch {
       return new MediaRecorder(stream, {mimeType});
@@ -382,7 +382,7 @@ export async function exportEditedVideo(
     });
 
     recorder.start(200);
-    onProgress(5, 'Exporting 1080p HD Video... (5%)');
+    onProgress(5, 'Rendering 1080p Full HD Video... (5%)');
 
     const fps = hasAiSegmentation ? 24 : 60;
     const frameIntervalMs = 1000 / fps;
@@ -631,7 +631,7 @@ export async function exportEditedVideo(
         98,
         Math.max(5, Math.round((currentTimelineTime / totalDuration) * 93) + 5)
       );
-      onProgress(pct, `Exporting 1080p HD Video... (${pct}%)`);
+      onProgress(pct, `Rendering 1080p Full HD Video... (${pct}%)`);
 
       if (currentTimelineTime >= totalDuration) {
         await new Promise((r) => setTimeout(r, 50));
@@ -663,7 +663,7 @@ export async function exportEditedVideo(
       throw new Error('Export cancelled.');
     }
 
-    onProgress(99, 'Finalizing 1080p HD video file...');
+    onProgress(99, 'Finalizing 1080p Full HD video file...');
     mainVideoEl.pause();
     outgoingVideoEl.pause();
     audioClipElements.forEach(({el: a}) => {
@@ -672,7 +672,7 @@ export async function exportEditedVideo(
     if (recorder.state !== 'inactive') recorder.stop();
 
     const blob = await recorderStopped;
-    onProgress(100, '1080p HD Export complete!');
+    onProgress(100, '1080p Full HD Export complete!');
     return {blob, mimeType, extension};
   } finally {
     cleanup();
