@@ -31,7 +31,7 @@ export function getVideoClipEffectiveDuration(
   if (clip.kind === 'freeze') {
     return raw;
   }
-  const safeSpeed = Math.max(0.5, Math.min(2, playbackSpeed));
+  const safeSpeed = Math.max(0.25, Math.min(4, playbackSpeed));
   return raw / safeSpeed;
 }
 
@@ -167,7 +167,7 @@ export function resolveSegmentSourceTime(
   if (seg.clip.kind === 'freeze') {
     return seg.clip.trimStart;
   }
-  const safeSpeed = Math.max(0.5, Math.min(2, playbackSpeed));
+  const safeSpeed = Math.max(0.25, Math.min(4, playbackSpeed));
   const clampedTime = Math.max(
     seg.timelineStart,
     Math.min(seg.timelineEnd, timelineTime)
@@ -177,6 +177,12 @@ export function resolveSegmentSourceTime(
     ramps.length === 0
       ? clampedTime - seg.timelineStart
       : integrateSpeedRampInterval(ramps, seg.timelineStart, clampedTime);
+  if (seg.clip.reversed) {
+    return Math.max(
+      seg.clip.trimStart,
+      Math.min(seg.clip.trimEnd, seg.clip.trimEnd - warpedElapsed * safeSpeed)
+    );
+  }
   return Math.min(
     seg.clip.trimEnd,
     Math.max(seg.clip.trimStart, seg.clip.trimStart + warpedElapsed * safeSpeed)

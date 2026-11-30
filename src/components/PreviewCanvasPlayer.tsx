@@ -5,22 +5,9 @@ import {
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import {
-  Film,
-  Layers,
-  Maximize2,
-  Minimize2,
-  Pause,
-  Play,
-  RotateCcw,
-  Scissors,
-  Trash2,
-  Upload,
-} from 'lucide-react';
-import type {ViewportLayoutMode} from '../hooks/useViewportMode';
+import {Plus} from 'lucide-react';
 import type {
   AspectRatioPreset,
   AudioSettings,
@@ -43,7 +30,6 @@ import {
   type OverlayLayerBounds,
   type TextOverlayBounds,
 } from '../utils/canvasRenderer';
-import {formatTime} from '../utils/formatTime';
 import {preloadStickerImage} from '../utils/stickerRenderer';
 import {
   computeVideoTimelineSegments,
@@ -74,32 +60,18 @@ interface PreviewCanvasPlayerProps {
   isPlaying: boolean;
   isFullPreview: boolean;
   isExporting?: boolean;
-  layoutMode?: ViewportLayoutMode;
-  onToggleFullPreview: () => void;
-  onAspectRatioChange: (ratio: AspectRatioPreset) => void;
-  onFitModeChange: (mode: VideoFitMode) => void;
   onTimeChange: (time: number) => void;
   onPlayStateChange: (playing: boolean) => void;
   onSelectOverlay: (id: string) => void;
   onUpdateOverlay: (id: string, patch: Partial<OverlayLayerItem>) => void;
-  onDeleteOverlay: (id: string) => void;
-  onOpenBgRemoveForOverlay: (id: string) => void;
   onSelectTextOverlay: (id: string) => void;
-  onMoveTextOverlay: (id: string, x: number, y: number) => void;
+  onUpdateTextOverlay: (id: string, patch: Partial<TextOverlayItem>) => void;
+  onClearSelection?: () => void;
   onOpenUpload: () => void;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
   captureRawFrameRef: React.MutableRefObject<(() => string | null) | null>;
+  ensureAudioReadyRef?: React.MutableRefObject<(() => void) | null>;
 }
-
-const ASPECT_OPTIONS: Array<{
-  value: AspectRatioPreset;
-  label: string;
-  tag: string;
-}> = [
-  {value: '16:9', label: '16:9', tag: 'YouTube'},
-  {value: '9:16', label: '9:16', tag: 'Reels'},
-  {value: '1:1', label: '1:1', tag: 'Square'},
-];
 
 type CanvasDragState =
   | {
@@ -120,7 +92,54 @@ type CanvasDragState =
       centerX: number;
       centerY: number;
       aspectRatio: number;
+      rotationDeg: number;
     };
+
+type PinchState =
+  | {
+      kind: 'overlay';
+      id: string;
+      startDist: number;
+      startAngle: number;
+      startWidth: number;
+      startRotation: number;
+    }
+  | {
+      kind: 'text';
+      id: string;
+      startDist: number;
+      startAngle: number;
+      startFontSize: number;
+      startRotation: number;
+    };
+
+function normalizeAngleDelta(deg: number): number {
+  let d = deg;
+  while (d > 180) d -= 360;
+  while (d < -180) d += 360;
+  return d;
+}
+
+function pointInRotatedBox(
+  px: number,
+  py: number,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+  rotationDeg: number
+): boolean {
+  const cx = left + width / 2;
+  const cy = top + height / 2;
+  const rad = (-rotationDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = px - cx;
+  const dy = py - cy;
+  const lx = dx * cos - dy * sin;
+  const ly = dx * sin + dy * cos;
+  return Math.abs(lx) <= width / 2 + 4 && Math.abs(ly) <= height / 2 + 4;
+}
 
 export function PreviewCanvasPlayer({
   videoClips,
@@ -142,21 +161,17 @@ export function PreviewCanvasPlayer({
   isPlaying,
   isFullPreview,
   isExporting = false,
-  layoutMode = 'desktop',
-  onToggleFullPreview,
-  onAspectRatioChange,
-  onFitModeChange,
   onTimeChange,
   onPlayStateChange,
   onSelectOverlay,
   onUpdateOverlay,
-  onDeleteOverlay,
-  onOpenBgRemoveForOverlay,
   onSelectTextOverlay,
-  onMoveTextOverlay,
+  onUpdateTextOverlay,
+  onClearSelection,
   onOpenUpload,
   canvasRef,
   captureRawFrameRef,
+  ensureAudioReadyRef,
 }: PreviewCanvasPlayerProps) {
   const videoRefA = useRef<HTMLVideoElement | null>(null);
   const videoRefB = useRef<HTMLVideoElement | null>(null);
@@ -183,6 +198,10 @@ export function PreviewCanvasPlayer({
   const textBoundsRef = useRef<TextOverlayBounds[]>([]);
   const overlayBoundsRef = useRef<OverlayLayerBounds[]>([]);
   const dragStateRef = useRef<CanvasDragState | null>(null);
+  const activePointersRef = useRef<Map<number, {x: number; y: number}>>(
+    new Map()
+  );
+  const pinchStateRef = useRef<PinchState | null>(null);
 
   const [renderTick, setRenderTick] = useState(0);
   const [dpr, setDpr] = useState<number>(() =>
@@ -219,18 +238,13 @@ export function PreviewCanvasPlayer({
     [videoSegments, currentTime]
   );
 
-  const selectedOverlay = useMemo(
-    () => overlayLayers.find((o) => o.id === selectedOverlayId) ?? null,
-    [overlayLayers, selectedOverlayId]
-  );
-
-  // Measure available stage container dynamically (synchronous layout pass for Full Preview & Aspect Ratio changes)
+  // Measure available pure stage container dynamically
   useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
-      const pad = layoutMode === 'desktop' ? 16 : 6;
+      const pad = 8;
       const availW = Math.max(120, rect.width - pad);
       const availH = Math.max(72, rect.height - pad);
       const ratio = targetDims.width / targetDims.height;
@@ -260,7 +274,7 @@ export function PreviewCanvasPlayer({
       observer.disconnect();
       window.removeEventListener('resize', updateSize);
     };
-  }, [targetDims.width, targetDims.height, isFullPreview, layoutMode]);
+  }, [targetDims.width, targetDims.height, isFullPreview]);
 
   // Preload freeze-frame HTMLImageElements
   useEffect(() => {
@@ -421,6 +435,19 @@ export function PreviewCanvasPlayer({
     audioSettings.effects,
   ]);
 
+  useEffect(() => {
+    if (ensureAudioReadyRef) {
+      ensureAudioReadyRef.current = () => {
+        ensureAudioGraph();
+      };
+    }
+    return () => {
+      if (ensureAudioReadyRef) {
+        ensureAudioReadyRef.current = null;
+      }
+    };
+  }, [ensureAudioGraph, ensureAudioReadyRef]);
+
   // Manage audio element pool for simultaneous Music + SFX clips
   useEffect(() => {
     const pool = audioPoolRef.current;
@@ -504,22 +531,33 @@ export function PreviewCanvasPlayer({
     };
   }, []);
 
-  // Volume, Audio Effects (Echo / Reverb) & playback rate
+  const playTimeRef = useRef(currentTime);
+  playTimeRef.current = currentTime;
+
+  // Volume, Audio Effects (Echo / Reverb) & playback rate (0.25x..4x)
   useEffect(() => {
     const videoA = videoRefA.current;
     const videoB = videoRefB.current;
-    const rampMult = getSpeedRampMultiplierAtTime(effectItems, playTimeRef.current);
+    const rampMult = getSpeedRampMultiplierAtTime(
+      effectItems,
+      playTimeRef.current
+    );
     const effectiveRate = Math.max(
       0.25,
-      Math.min(3, audioSettings.playbackSpeed * rampMult)
+      Math.min(4, audioSettings.playbackSpeed * rampMult)
     );
+    const activeReversed = Boolean(activeState.primary?.clip.reversed);
+
     if (videoA) {
       if (Math.abs(videoA.playbackRate - effectiveRate) > 0.02) {
         videoA.playbackRate = effectiveRate;
       }
       if (!videoAudioConnectedRef.current) {
-        videoA.muted = audioSettings.videoMuted;
-        videoA.volume = audioSettings.videoMuted ? 0 : audioSettings.videoVolume;
+        videoA.muted = audioSettings.videoMuted || activeReversed;
+        videoA.volume =
+          audioSettings.videoMuted || activeReversed
+            ? 0
+            : audioSettings.videoVolume;
       }
     }
     if (videoB) {
@@ -530,8 +568,8 @@ export function PreviewCanvasPlayer({
     }
     if (audioGraphRef.current) {
       audioGraphRef.current.updateVolumes({
-        videoVolume: audioSettings.videoVolume,
-        videoMuted: audioSettings.videoMuted,
+        videoVolume: activeReversed ? 0 : audioSettings.videoVolume,
+        videoMuted: audioSettings.videoMuted || activeReversed,
         musicVolume: audioSettings.musicVolume,
         musicMuted: audioSettings.musicMuted,
       });
@@ -545,6 +583,7 @@ export function PreviewCanvasPlayer({
     audioSettings.playbackSpeed,
     audioSettings.effects,
     effectItems,
+    activeState.primary?.clip.reversed,
   ]);
 
   // Expose raw active video/freeze frame capture for Freeze Frame button
@@ -755,6 +794,7 @@ export function PreviewCanvasPlayer({
         return;
       }
 
+      const isReversed = Boolean(seg.clip.reversed);
       const expectedSourceTime = resolveSegmentSourceTime(
         seg,
         timelineTime,
@@ -764,7 +804,7 @@ export function PreviewCanvasPlayer({
       const effectiveRate = Math.max(
         0.25,
         Math.min(
-          3,
+          4,
           audioSettings.playbackSpeed *
             getSpeedRampMultiplierAtTime(effectItems, timelineTime)
         )
@@ -784,7 +824,7 @@ export function PreviewCanvasPlayer({
           } catch {
             // ignore
           }
-          if (playing) {
+          if (playing && !isReversed) {
             void videoEl.play().catch(() => {});
           }
         };
@@ -793,8 +833,10 @@ export function PreviewCanvasPlayer({
         if (Math.abs(videoEl.playbackRate - effectiveRate) > 0.02) {
           videoEl.playbackRate = effectiveRate;
         }
-        if (!playing) {
-          if (Math.abs(videoEl.currentTime - expectedSourceTime) > 0.05) {
+        if (!playing || isReversed) {
+          if (!videoEl.paused) videoEl.pause();
+          const threshold = isReversed ? 0.02 : 0.05;
+          if (Math.abs(videoEl.currentTime - expectedSourceTime) > threshold) {
             try {
               videoEl.currentTime = Math.min(
                 seg.clip.trimEnd,
@@ -944,9 +986,6 @@ export function PreviewCanvasPlayer({
     }
   }, [isPlaying, currentTime, syncOverlayVideos]);
 
-  const playTimeRef = useRef(currentTime);
-  playTimeRef.current = currentTime;
-
   useEffect(() => {
     if (!isPlaying) return;
     if (totalDuration <= 0) {
@@ -967,6 +1006,7 @@ export function PreviewCanvasPlayer({
         playTimeRef.current
       );
       const currentSeg = state.primary;
+      const isReversed = Boolean(currentSeg?.clip.reversed);
 
       let nextTime = playTimeRef.current + dt;
 
@@ -977,62 +1017,24 @@ export function PreviewCanvasPlayer({
         videoA.getAttribute('data-clip-url') === currentSeg.clip.url &&
         videoA.readyState >= 2
       ) {
-        const effectiveRate = Math.max(
-          0.25,
-          Math.min(
-            3,
-            audioSettings.playbackSpeed *
-              getSpeedRampMultiplierAtTime(effectItems, playTimeRef.current)
-          )
-        );
-        if (Math.abs(videoA.playbackRate - effectiveRate) > 0.02) {
-          videoA.playbackRate = effectiveRate;
-        }
-
-        const expectedSource = resolveSegmentSourceTime(
-          currentSeg,
-          playTimeRef.current,
-          audioSettings.playbackSpeed,
-          effectItems
-        );
-
-        if (videoA.paused) {
-          if (Math.abs(videoA.currentTime - expectedSource) > 0.12) {
-            try {
-              videoA.currentTime = Math.min(
-                currentSeg.clip.trimEnd,
-                Math.max(currentSeg.clip.trimStart, expectedSource)
-              );
-            } catch {
-              // ignore
-            }
-          }
-          if (expectedSource < currentSeg.clip.trimEnd - 0.05) {
-            void videoA.play().catch(() => {});
-          }
-        }
-
-        if (hasSpeedRamps) {
+        if (isReversed) {
+          if (!videoA.paused) videoA.pause();
           const candidateTime = playTimeRef.current + dt;
-          const expectedNextSource = resolveSegmentSourceTime(
-            currentSeg,
-            candidateTime,
-            audioSettings.playbackSpeed,
-            effectItems
-          );
-          if (
-            candidateTime >= currentSeg.timelineEnd - 0.02 ||
-            expectedNextSource >= currentSeg.clip.trimEnd - 0.02 ||
-            videoA.ended
-          ) {
+          if (candidateTime >= currentSeg.timelineEnd - 0.015) {
             nextTime = currentSeg.timelineEnd + 0.005;
           } else {
             nextTime = candidateTime;
-            if (Math.abs(videoA.currentTime - expectedNextSource) > 0.18) {
+            const targetSrc = resolveSegmentSourceTime(
+              currentSeg,
+              nextTime,
+              audioSettings.playbackSpeed,
+              effectItems
+            );
+            if (Math.abs(videoA.currentTime - targetSrc) > 0.02 && !videoA.seeking) {
               try {
                 videoA.currentTime = Math.min(
                   currentSeg.clip.trimEnd,
-                  Math.max(currentSeg.clip.trimStart, expectedNextSource)
+                  Math.max(currentSeg.clip.trimStart, targetSrc)
                 );
               } catch {
                 // ignore
@@ -1040,18 +1042,82 @@ export function PreviewCanvasPlayer({
             }
           }
         } else {
-          const elapsedInClip =
-            Math.max(0, videoA.currentTime - currentSeg.clip.trimStart) /
-            audioSettings.playbackSpeed;
-          const videoDerivedTime = currentSeg.timelineStart + elapsedInClip;
+          const effectiveRate = Math.max(
+            0.25,
+            Math.min(
+              4,
+              audioSettings.playbackSpeed *
+                getSpeedRampMultiplierAtTime(effectItems, playTimeRef.current)
+            )
+          );
+          if (Math.abs(videoA.playbackRate - effectiveRate) > 0.02) {
+            videoA.playbackRate = effectiveRate;
+          }
 
-          if (
-            videoA.currentTime >= currentSeg.clip.trimEnd - 0.03 ||
-            videoA.ended
-          ) {
-            nextTime = currentSeg.timelineEnd + 0.005;
+          const expectedSource = resolveSegmentSourceTime(
+            currentSeg,
+            playTimeRef.current,
+            audioSettings.playbackSpeed,
+            effectItems
+          );
+
+          if (videoA.paused) {
+            if (Math.abs(videoA.currentTime - expectedSource) > 0.12) {
+              try {
+                videoA.currentTime = Math.min(
+                  currentSeg.clip.trimEnd,
+                  Math.max(currentSeg.clip.trimStart, expectedSource)
+                );
+              } catch {
+                // ignore
+              }
+            }
+            if (expectedSource < currentSeg.clip.trimEnd - 0.05) {
+              void videoA.play().catch(() => {});
+            }
+          }
+
+          if (hasSpeedRamps) {
+            const candidateTime = playTimeRef.current + dt;
+            const expectedNextSource = resolveSegmentSourceTime(
+              currentSeg,
+              candidateTime,
+              audioSettings.playbackSpeed,
+              effectItems
+            );
+            if (
+              candidateTime >= currentSeg.timelineEnd - 0.02 ||
+              expectedNextSource >= currentSeg.clip.trimEnd - 0.02 ||
+              videoA.ended
+            ) {
+              nextTime = currentSeg.timelineEnd + 0.005;
+            } else {
+              nextTime = candidateTime;
+              if (Math.abs(videoA.currentTime - expectedNextSource) > 0.18) {
+                try {
+                  videoA.currentTime = Math.min(
+                    currentSeg.clip.trimEnd,
+                    Math.max(currentSeg.clip.trimStart, expectedNextSource)
+                  );
+                } catch {
+                  // ignore
+                }
+              }
+            }
           } else {
-            nextTime = Math.max(playTimeRef.current, videoDerivedTime);
+            const elapsedInClip =
+              Math.max(0, videoA.currentTime - currentSeg.clip.trimStart) /
+              audioSettings.playbackSpeed;
+            const videoDerivedTime = currentSeg.timelineStart + elapsedInClip;
+
+            if (
+              videoA.currentTime >= currentSeg.clip.trimEnd - 0.03 ||
+              videoA.ended
+            ) {
+              nextTime = currentSeg.timelineEnd + 0.005;
+            } else {
+              nextTime = Math.max(playTimeRef.current, videoDerivedTime);
+            }
           }
         }
       } else if (videoA && !videoA.paused) {
@@ -1097,24 +1163,6 @@ export function PreviewCanvasPlayer({
     syncOverlayVideos,
   ]);
 
-  const handleTogglePlay = () => {
-    if (totalDuration <= 0) return;
-    if (!isPlaying) {
-      ensureAudioGraph();
-      if (currentTime >= totalDuration - 0.05) {
-        onTimeChange(0);
-      }
-    }
-    onPlayStateChange(!isPlaying);
-  };
-
-  const handleSeekInput = (event: ChangeEvent<HTMLInputElement>) => {
-    const val = Number(event.target.value);
-    if (Number.isFinite(val)) {
-      onTimeChange(val);
-    }
-  };
-
   const getCanvasPoint = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
@@ -1130,14 +1178,109 @@ export function PreviewCanvasPlayer({
     const pt = getCanvasPoint(e);
     if (!pt) return;
 
+    activePointersRef.current.set(e.pointerId, pt);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    // Two-finger pinch-to-resize & twist-to-rotate
+    if (activePointersRef.current.size === 2) {
+      dragStateRef.current = null;
+      const pts = Array.from(activePointersRef.current.values());
+      const [p1, p2] = pts;
+      const startDist = Math.max(8, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const startAngle = (Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI;
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+
+      let targetText = selectedTextId
+        ? textOverlays.find((t) => t.id === selectedTextId) ?? null
+        : null;
+      let targetOverlay = selectedOverlayId
+        ? overlayLayers.find((o) => o.id === selectedOverlayId) ?? null
+        : null;
+
+      if (!targetText && !targetOverlay) {
+        for (let i = textBoundsRef.current.length - 1; i >= 0; i--) {
+          const b = textBoundsRef.current[i];
+          const txt = textOverlays.find((o) => o.id === b.id);
+          if (
+            txt &&
+            pointInRotatedBox(
+              midX,
+              midY,
+              b.left,
+              b.top,
+              b.width,
+              b.height,
+              txt.rotation ?? 0
+            )
+          ) {
+            targetText = txt;
+            onSelectTextOverlay(txt.id);
+            break;
+          }
+        }
+      }
+
+      if (!targetText && !targetOverlay) {
+        for (let i = overlayBoundsRef.current.length - 1; i >= 0; i--) {
+          const b = overlayBoundsRef.current[i];
+          const ov = overlayLayers.find((o) => o.id === b.id);
+          if (
+            ov &&
+            pointInRotatedBox(
+              midX,
+              midY,
+              b.left,
+              b.top,
+              b.width,
+              b.height,
+              ov.rotation ?? 0
+            )
+          ) {
+            targetOverlay = ov;
+            onSelectOverlay(ov.id);
+            break;
+          }
+        }
+      }
+
+      if (targetText) {
+        pinchStateRef.current = {
+          kind: 'text',
+          id: targetText.id,
+          startDist,
+          startAngle,
+          startFontSize: targetText.fontSize,
+          startRotation: targetText.rotation ?? 0,
+        };
+      } else if (targetOverlay) {
+        pinchStateRef.current = {
+          kind: 'overlay',
+          id: targetOverlay.id,
+          startDist,
+          startAngle,
+          startWidth: targetOverlay.width,
+          startRotation: targetOverlay.rotation ?? 0,
+        };
+      }
+      return;
+    }
+
+    if (activePointersRef.current.size > 2) return;
+
+    // 1-finger corner resize handle on selected overlay
     if (selectedOverlayId) {
       const selBounds = overlayBoundsRef.current.find(
         (b) => b.id === selectedOverlayId
       );
       if (selBounds) {
-        const dx = Math.abs(pt.x - selBounds.handleX);
-        const dy = Math.abs(pt.y - selBounds.handleY);
-        if (dx <= selBounds.handleSize && dy <= selBounds.handleSize) {
+        const dx = pt.x - selBounds.handleX;
+        const dy = pt.y - selBounds.handleY;
+        if (Math.hypot(dx, dy) <= selBounds.handleSize) {
           const layer = overlayLayers.find((l) => l.id === selectedOverlayId);
           if (layer) {
             dragStateRef.current = {
@@ -1146,24 +1289,30 @@ export function PreviewCanvasPlayer({
               centerX: layer.x * stageSize.width,
               centerY: layer.y * stageSize.height,
               aspectRatio: layer.aspectRatio > 0 ? layer.aspectRatio : 1,
+              rotationDeg: layer.rotation ?? 0,
             };
-            e.currentTarget.setPointerCapture(e.pointerId);
             return;
           }
         }
       }
     }
 
+    // 1-finger hit test text (rotation-aware)
     for (let i = textBoundsRef.current.length - 1; i >= 0; i--) {
       const b = textBoundsRef.current[i];
+      const txt = textOverlays.find((o) => o.id === b.id);
+      if (!txt) continue;
       if (
-        pt.x >= b.left &&
-        pt.x <= b.left + b.width &&
-        pt.y >= b.top &&
-        pt.y <= b.top + b.height
+        pointInRotatedBox(
+          pt.x,
+          pt.y,
+          b.left,
+          b.top,
+          b.width,
+          b.height,
+          txt.rotation ?? 0
+        )
       ) {
-        const txt = textOverlays.find((o) => o.id === b.id);
-        if (!txt) continue;
         onSelectTextOverlay(txt.id);
         dragStateRef.current = {
           kind: 'text',
@@ -1171,21 +1320,26 @@ export function PreviewCanvasPlayer({
           offsetX: pt.x / stageSize.width - txt.x,
           offsetY: pt.y / stageSize.height - txt.y,
         };
-        e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
     }
 
+    // 1-finger hit test overlay / sticker / PIP (rotation-aware)
     for (let i = overlayBoundsRef.current.length - 1; i >= 0; i--) {
       const b = overlayBoundsRef.current[i];
+      const layer = overlayLayers.find((l) => l.id === b.id);
+      if (!layer) continue;
       if (
-        pt.x >= b.left &&
-        pt.x <= b.left + b.width &&
-        pt.y >= b.top &&
-        pt.y <= b.top + b.height
+        pointInRotatedBox(
+          pt.x,
+          pt.y,
+          b.left,
+          b.top,
+          b.width,
+          b.height,
+          layer.rotation ?? 0
+        )
       ) {
-        const layer = overlayLayers.find((l) => l.id === b.id);
-        if (!layer) continue;
         onSelectOverlay(layer.id);
         dragStateRef.current = {
           kind: 'overlay-move',
@@ -1193,17 +1347,55 @@ export function PreviewCanvasPlayer({
           offsetX: pt.x / stageSize.width - layer.x,
           offsetY: pt.y / stageSize.height - layer.y,
         };
-        e.currentTarget.setPointerCapture(e.pointerId);
         return;
       }
     }
+
+    onClearSelection?.();
   };
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
-    const drag = dragStateRef.current;
-    if (!drag) return;
     const pt = getCanvasPoint(e);
     if (!pt) return;
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, pt);
+    }
+
+    // 2-finger pinch + twist rotation
+    if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const [p1, p2] = pts;
+      const dist = Math.max(8, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+      const angle = (Math.atan2(p2.y - p1.y, p2.x - p1.x) * 180) / Math.PI;
+      const pinch = pinchStateRef.current;
+      const scale = dist / pinch.startDist;
+      const deltaRot = normalizeAngleDelta(angle - pinch.startAngle);
+      const nextRotation = Number((pinch.startRotation + deltaRot).toFixed(1));
+
+      if (pinch.kind === 'overlay') {
+        const nextWidth = Math.min(
+          1,
+          Math.max(0.08, pinch.startWidth * scale)
+        );
+        onUpdateOverlay(pinch.id, {
+          width: nextWidth,
+          rotation: nextRotation,
+        });
+      } else {
+        const nextFontSize = Math.round(
+          Math.min(96, Math.max(16, pinch.startFontSize * scale))
+        );
+        onUpdateTextOverlay(pinch.id, {
+          fontSize: nextFontSize,
+          rotation: nextRotation,
+        });
+      }
+      return;
+    }
+
+    const drag = dragStateRef.current;
+    if (!drag) return;
 
     if (drag.kind === 'text') {
       const nextX = Math.min(
@@ -1214,7 +1406,7 @@ export function PreviewCanvasPlayer({
         0.96,
         Math.max(0.04, pt.y / stageSize.height - drag.offsetY)
       );
-      onMoveTextOverlay(drag.id, nextX, nextY);
+      onUpdateTextOverlay(drag.id, {x: nextX, y: nextY});
     } else if (drag.kind === 'overlay-move') {
       const nextX = Math.min(
         0.96,
@@ -1226,8 +1418,13 @@ export function PreviewCanvasPlayer({
       );
       onUpdateOverlay(drag.id, {x: nextX, y: nextY});
     } else if (drag.kind === 'overlay-resize') {
-      const halfWFromX = pt.x - drag.centerX;
-      const halfWFromY = (pt.y - drag.centerY) * drag.aspectRatio;
+      const rad = (-drag.rotationDeg * Math.PI) / 180;
+      const dx = pt.x - drag.centerX;
+      const dy = pt.y - drag.centerY;
+      const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+      const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+      const halfWFromX = Math.abs(lx);
+      const halfWFromY = Math.abs(ly) * drag.aspectRatio;
       const halfW = Math.max(24, halfWFromX, halfWFromY);
       const nextWidthNorm = Math.min(
         1,
@@ -1238,426 +1435,87 @@ export function PreviewCanvasPlayer({
   };
 
   const handleCanvasPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
     if (dragStateRef.current) {
       dragStateRef.current = null;
-      try {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
+    }
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
     }
   };
 
-  const progressPercent =
-    totalDuration > 0
-      ? Math.min(100, Math.max(0, (currentTime / totalDuration) * 100))
-      : 0;
-
-  const isMobile = layoutMode !== 'desktop';
+  const isEmpty =
+    videoClips.length === 0 &&
+    overlayLayers.length === 0 &&
+    textOverlays.length === 0 &&
+    effectItems.length === 0;
 
   return (
     <section
-      aria-label="Preview Player"
+      aria-label="Video Preview Canvas"
       className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#090B0E]"
     >
-      {/* Top Aspect Ratio Switcher + Full Preview Bar */}
-      <div
-        className={`shrink-0 border-b border-zinc-800/80 bg-[#101319] flex items-center justify-between gap-1.5 overflow-x-auto no-scrollbar ${
-          isMobile ? 'h-8 px-2' : 'h-10 px-3 gap-2'
-        }`}
-      >
-        <div
-          role="group"
-          aria-label="Aspect Ratio"
-          className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#090B0E] border border-zinc-800/80 shrink-0"
-        >
-          {ASPECT_OPTIONS.map((opt) => {
-            const active = aspectRatio === opt.value;
-            return (
-              <button
-                key={opt.value}
-                type="button"
-                onClick={() => onAspectRatioChange(opt.value)}
-                aria-pressed={active}
-                className={`rounded-md font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  isMobile
-                    ? 'px-1.5 py-0.5 text-[10px]'
-                    : 'px-2 py-1 text-[11px]'
-                } ${
-                  active
-                    ? 'bg-blue-600 text-white'
-                    : 'text-zinc-400 hover:text-zinc-100'
-                }`}
-              >
-                {opt.label}
-                <span
-                  className={`hidden md:inline ml-1 text-[10px] ${
-                    active ? 'text-blue-100' : 'text-zinc-500'
-                  }`}
-                >
-                  {opt.tag}
-                </span>
-              </button>
-            );
-          })}
-        </div>
+      {/* Hidden backing video decoders */}
+      <video
+        ref={videoRefA}
+        playsInline
+        preload="auto"
+        className="sr-only"
+        aria-hidden="true"
+      />
+      <video
+        ref={videoRefB}
+        playsInline
+        muted
+        preload="auto"
+        className="sr-only"
+        aria-hidden="true"
+      />
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <div
-            role="group"
-            aria-label="Video Scaling"
-            className="flex items-center gap-0.5 p-0.5 rounded-lg bg-[#090B0E] border border-zinc-800/80 shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => onFitModeChange('contain')}
-              aria-pressed={fitMode === 'contain'}
-              title="Fit: Letterbox inside frame without cropping"
-              className={`rounded-md font-medium transition-colors whitespace-nowrap ${
-                isMobile
-                  ? 'px-1.5 py-0.5 text-[10px]'
-                  : 'px-2 py-1 text-[11px]'
-              } ${
-                fitMode === 'contain'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Fit
-            </button>
-            <button
-              type="button"
-              onClick={() => onFitModeChange('cover')}
-              aria-pressed={fitMode === 'cover'}
-              title="Fill: Crop to cover entire frame"
-              className={`rounded-md font-medium transition-colors whitespace-nowrap ${
-                isMobile
-                  ? 'px-1.5 py-0.5 text-[10px]'
-                  : 'px-2 py-1 text-[11px]'
-              } ${
-                fitMode === 'cover'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-zinc-400 hover:text-zinc-100'
-              }`}
-            >
-              Fill
-            </button>
-          </div>
-
-          <span className="hidden lg:inline text-[11px] font-mono tabular-nums text-zinc-400 whitespace-nowrap">
-            {targetDims.width}×{targetDims.height}
-          </span>
-
-          <button
-            type="button"
-            onClick={onToggleFullPreview}
-            title={
-              isFullPreview
-                ? 'Exit Full Preview (Esc)'
-                : 'Expand to Full Preview'
-            }
-            className={`inline-flex items-center gap-1 rounded-md border font-medium transition-colors whitespace-nowrap shrink-0 ${
-              isMobile
-                ? 'px-1.5 py-0.5 text-[10px]'
-                : 'px-2.5 py-1 text-[11px] gap-1.5'
-            } ${
-              isFullPreview
-                ? 'border-blue-500/60 bg-blue-600/20 text-blue-200'
-                : 'border-zinc-700/80 bg-[#090B0E] text-zinc-300 hover:text-white hover:border-zinc-600'
-            }`}
-          >
-            {isFullPreview ? (
-              <>
-                <Minimize2 className="w-3 h-3" aria-hidden="true" />
-                <span>{isMobile ? 'Exit' : 'Exit Full Preview'}</span>
-              </>
-            ) : (
-              <>
-                <Maximize2 className="w-3 h-3" aria-hidden="true" />
-                <span>{isMobile ? 'Expand' : 'Full Preview'}</span>
-              </>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Live HTML5 Canvas Stage */}
+      {/* 100% Pure Unobstructed Canvas Stage */}
       <div
         ref={stageRef}
-        className={`flex-1 min-h-0 flex items-center justify-center overflow-hidden relative ${
-          isMobile ? 'p-1' : 'p-2'
-        }`}
+        className="flex-1 min-h-0 relative flex items-center justify-center p-1 bg-[#090B0E] overflow-hidden"
       >
-        <video
-          ref={videoRefA}
-          className="hidden"
-          playsInline
-          onLoadedData={() => {
-            if (!isPlaying) drawCurrentFrame(currentTime);
+        <div
+          className="relative flex items-center justify-center shadow-[0_12px_40px_rgba(0,0,0,0.65)] ring-1 ring-zinc-800/80 bg-black"
+          style={{
+            width: stageSize.width,
+            height: stageSize.height,
           }}
-          onCanPlay={() => {
-            if (!isPlaying) drawCurrentFrame(currentTime);
-          }}
-          onSeeked={() => {
-            if (!isPlaying) drawCurrentFrame(currentTime);
-          }}
-        />
-        <video
-          ref={videoRefB}
-          className="hidden"
-          playsInline
-          muted
-          onLoadedData={() => {
-            if (!isPlaying) drawCurrentFrame(currentTime);
-          }}
-          onCanPlay={() => {
-            if (!isPlaying) drawCurrentFrame(currentTime);
-          }}
-          onSeeked={() => {
-            if (!isPlaying) drawCurrentFrame(currentTime);
-          }}
-        />
-        {videoClips.length === 0 &&
-        overlayLayers.length === 0 &&
-        textOverlays.length === 0 &&
-        effectItems.length === 0 ? (
-          <div
-            className={`max-w-sm w-full rounded-xl border border-zinc-800/80 bg-[#12151B]/95 text-center ${
-              isMobile ? 'px-4 py-3' : 'px-6 py-7'
-            }`}
-          >
-            {!isMobile && (
-              <div className="mx-auto w-10 h-10 rounded-lg bg-zinc-800/80 border border-zinc-700/60 flex items-center justify-center text-zinc-300 mb-3.5">
-                <Film className="w-5 h-5" aria-hidden="true" />
-              </div>
-            )}
-            <h2
-              className={`font-semibold text-zinc-100 ${
-                isMobile ? 'text-xs' : 'text-sm'
-              }`}
-            >
-              Timeline is empty
-            </h2>
-            <p
-              className={`text-zinc-400 leading-snug ${
-                isMobile ? 'mt-1 text-[11px]' : 'mt-1.5 text-xs leading-relaxed'
-              }`}
-            >
-              Upload MP4/WebM videos or PNG/JPG/WebP images to start editing.
-            </p>
-            <button
-              type="button"
-              onClick={onOpenUpload}
-              className={`inline-flex items-center gap-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white transition-colors ${
-                isMobile ? 'mt-2.5 px-3 py-1.5' : 'mt-4 px-4 py-2 gap-2'
-              }`}
-            >
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Upload Media</span>
-            </button>
-          </div>
-        ) : (
-          <div
-            className="relative rounded-md overflow-hidden border border-zinc-800 bg-black shadow-2xl flex items-center justify-center"
+        >
+          <canvas
+            ref={canvasRef}
+            width={backingWidth}
+            height={backingHeight}
+            onPointerDown={handleCanvasPointerDown}
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={handleCanvasPointerUp}
+            onPointerCancel={handleCanvasPointerUp}
             style={{
               width: stageSize.width,
               height: stageSize.height,
             }}
-          >
-            <canvas
-              ref={canvasRef}
-              width={backingWidth}
-              height={backingHeight}
-              onPointerDown={handleCanvasPointerDown}
-              onPointerMove={handleCanvasPointerMove}
-              onPointerUp={handleCanvasPointerUp}
-              onPointerCancel={handleCanvasPointerUp}
-              className="w-full h-full block touch-none cursor-default"
-            />
-          </div>
-        )}
-      </div>
+            className="block touch-none cursor-grab active:cursor-grabbing"
+          />
 
-      {/* Selected Overlay / PIP Properties Bar (Desktop only; hidden during export) */}
-      {selectedOverlay && !isFullPreview && !isMobile && !isExporting && (
-        <div className="shrink-0 border-t border-zinc-800/80 bg-[#10141B] px-3 py-1.5 flex flex-wrap items-center justify-between gap-3 text-[11px]">
-          <div className="flex items-center gap-2 min-w-0">
-            <Layers className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
-            <span className="font-medium text-zinc-200 truncate max-w-[140px]">
-              {selectedOverlay.name}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-1.5 text-zinc-400">
-              <span>Opacity</span>
-              <input
-                type="range"
-                min={0.05}
-                max={1}
-                step={0.05}
-                value={selectedOverlay.opacity}
-                onChange={(e) =>
-                  onUpdateOverlay(selectedOverlay.id, {
-                    opacity: Number(e.target.value),
-                  })
-                }
-                className="w-16 accent-sky-400 cursor-pointer"
-              />
-              <span className="font-mono tabular-nums text-zinc-300 w-8">
-                {Math.round(selectedOverlay.opacity * 100)}%
-              </span>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 text-zinc-400">
-              <span>Size</span>
-              <input
-                type="range"
-                min={0.1}
-                max={1}
-                step={0.02}
-                value={selectedOverlay.width}
-                onChange={(e) =>
-                  onUpdateOverlay(selectedOverlay.id, {
-                    width: Number(e.target.value),
-                  })
-                }
-                className="w-16 accent-sky-400 cursor-pointer"
-              />
-              <span className="font-mono tabular-nums text-zinc-300 w-8">
-                {Math.round(selectedOverlay.width * 100)}%
-              </span>
-            </label>
-
-            <div className="inline-flex items-center gap-1 text-zinc-400">
-              <span>Start</span>
-              <input
-                type="number"
-                min={0}
-                max={Math.max(0, selectedOverlay.endTime - 0.2)}
-                step={0.1}
-                value={Number(selectedOverlay.startTime.toFixed(1))}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (!Number.isFinite(val)) return;
-                  onUpdateOverlay(selectedOverlay.id, {
-                    startTime: Math.max(
-                      0,
-                      Math.min(selectedOverlay.endTime - 0.2, val)
-                    ),
-                  });
-                }}
-                className="w-12 rounded border border-zinc-700 bg-[#090B0E] px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-zinc-200"
-              />
-              <span>End</span>
-              <input
-                type="number"
-                min={selectedOverlay.startTime + 0.2}
-                step={0.1}
-                value={Number(selectedOverlay.endTime.toFixed(1))}
-                onChange={(e) => {
-                  const val = Number(e.target.value);
-                  if (!Number.isFinite(val)) return;
-                  onUpdateOverlay(selectedOverlay.id, {
-                    endTime: Math.max(selectedOverlay.startTime + 0.2, val),
-                  });
-                }}
-                className="w-12 rounded border border-zinc-700 bg-[#090B0E] px-1.5 py-0.5 text-[11px] font-mono tabular-nums text-zinc-200"
-              />
-            </div>
-
-            {selectedOverlay.kind !== 'sticker' && (
+          {isEmpty && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
               <button
                 type="button"
-                onClick={() => onOpenBgRemoveForOverlay(selectedOverlay.id)}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 font-medium"
+                onClick={onOpenUpload}
+                className="pointer-events-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-zinc-700/80 bg-[#12151B]/90 hover:bg-zinc-800 text-xs font-semibold text-zinc-100 transition-colors"
               >
-                <Scissors className="w-3 h-3" aria-hidden="true" />
-                <span>BG Remove</span>
+                <Plus className="w-4 h-4 text-blue-400" aria-hidden="true" />
+                <span>Import Video or Photo</span>
               </button>
-            )}
-
-            <button
-              type="button"
-              onClick={() => onDeleteOverlay(selectedOverlay.id)}
-              aria-label="Delete selected overlay"
-              className="p-1 rounded text-zinc-400 hover:text-red-300 hover:bg-zinc-800"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Transport Controls */}
-      <div
-        className={`shrink-0 border-t border-zinc-800/80 bg-[#12151B] flex items-center ${
-          isMobile ? 'px-2.5 py-1.5 gap-2' : 'px-4 py-2 gap-3'
-        }`}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            onPlayStateChange(false);
-            onTimeChange(0);
-          }}
-          disabled={totalDuration <= 0}
-          aria-label="Restart from beginning"
-          className={`w-7 h-7 shrink-0 rounded-md flex items-center justify-center transition-colors ${
-            totalDuration > 0
-              ? 'text-zinc-300 hover:text-white hover:bg-zinc-800'
-              : 'text-zinc-600 cursor-not-allowed'
-          }`}
-        >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          onClick={handleTogglePlay}
-          disabled={totalDuration <= 0}
-          aria-label={isPlaying ? 'Pause video' : 'Play video'}
-          className={`w-8 h-8 shrink-0 rounded-lg flex items-center justify-center transition-colors duration-150 ${
-            totalDuration > 0
-              ? 'bg-blue-600 hover:bg-blue-500 text-white'
-              : 'bg-zinc-800/70 text-zinc-600 cursor-not-allowed'
-          }`}
-        >
-          {isPlaying ? (
-            <Pause className="w-3.5 h-3.5 fill-current" aria-hidden="true" />
-          ) : (
-            <Play className="w-3.5 h-3.5 fill-current ml-0.5" aria-hidden="true" />
-          )}
-        </button>
-
-        <div className="flex-1 flex items-center gap-2.5 min-w-0">
-          <span className="text-[11px] font-mono tabular-nums text-zinc-200 whitespace-nowrap shrink-0">
-            {formatTime(currentTime)}
-          </span>
-
-          <div className="relative flex-1 flex items-center">
-            <div className="w-full h-1 rounded-full bg-zinc-800 overflow-hidden pointer-events-none">
-              <div
-                className="h-full bg-blue-500"
-                style={{width: `${progressPercent}%`}}
-              />
             </div>
-            <input
-              type="range"
-              min={0}
-              max={totalDuration > 0 ? totalDuration : 100}
-              step={0.02}
-              value={totalDuration > 0 ? Math.min(currentTime, totalDuration) : 0}
-              disabled={totalDuration <= 0}
-              onChange={handleSeekInput}
-              aria-label="Seek timeline position"
-              className="seek-slider absolute inset-0 w-full h-5 my-auto"
-            />
-          </div>
-
-          <span className="text-[11px] font-mono tabular-nums text-zinc-400 whitespace-nowrap shrink-0">
-            {formatTime(totalDuration)}
-          </span>
+          )}
         </div>
       </div>
     </section>

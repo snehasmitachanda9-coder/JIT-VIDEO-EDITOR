@@ -2350,6 +2350,8 @@ export function renderEditorFrame(params: {
 
     const overlaySrcDims = getCanvasSourceDims(cutout, drawW, drawH);
 
+    const overlayRotationRad = ((overlay.rotation ?? 0) * Math.PI) / 180;
+
     if (applyImageOnlyVisualFx) {
       const ovDur = Math.max(0.1, overlay.endTime - overlay.startTime);
       const ovProg = Math.max(
@@ -2374,7 +2376,9 @@ export function renderEditorFrame(params: {
         (motionTransform.panY / 100) * (canvasHeight * 0.5) +
         timedMotion.offsetY;
       const rad =
-        ((motionTransform.rotate + timedMotion.angleDeg) * Math.PI) / 180;
+        ((motionTransform.rotate + timedMotion.angleDeg + (overlay.rotation ?? 0)) *
+          Math.PI) /
+        180;
       const sx = totalZoom * (motionTransform.flipH ? -1 : 1);
       const sy = totalZoom * (motionTransform.flipV ? -1 : 1);
       ctx.translate(centerX + panPxX, centerY + panPxY);
@@ -2394,6 +2398,7 @@ export function renderEditorFrame(params: {
       );
     } else {
       ctx.translate(centerX, centerY);
+      if (overlayRotationRad !== 0) ctx.rotate(overlayRotationRad);
       ctx.scale(anim.scaleMult, anim.scaleMult);
       ctx.drawImage(
         cutout,
@@ -2410,16 +2415,25 @@ export function renderEditorFrame(params: {
     ctx.restore();
 
     const handleSize = Math.max(12, Math.round(14 * scaleFactor));
+    const cosR = Math.cos(overlayRotationRad);
+    const sinR = Math.sin(overlayRotationRad);
+    const rotatedHandleX =
+      centerX + (drawW / 2) * cosR - (drawH / 2) * sinR;
+    const rotatedHandleY =
+      centerY + (drawW / 2) * sinR + (drawH / 2) * cosR;
+
     if (showSelectionBox && overlay.id === selectedOverlayId) {
       ctx.save();
+      ctx.translate(centerX, centerY);
+      if (overlayRotationRad !== 0) ctx.rotate(overlayRotationRad);
       ctx.strokeStyle = '#38BDF8';
       ctx.lineWidth = Math.max(2, 2 * scaleFactor);
       ctx.setLineDash([6 * scaleFactor, 4 * scaleFactor]);
-      ctx.strokeRect(left, top, drawW, drawH);
+      ctx.strokeRect(-drawW / 2, -drawH / 2, drawW, drawH);
       ctx.setLineDash([]);
 
-      const hx = left + drawW - handleSize / 2;
-      const hy = top + drawH - handleSize / 2;
+      const hx = drawW / 2 - handleSize / 2;
+      const hy = drawH / 2 - handleSize / 2;
       ctx.fillStyle = '#38BDF8';
       ctx.strokeStyle = '#090B0E';
       ctx.lineWidth = Math.max(1.5, 1.5 * scaleFactor);
@@ -2434,9 +2448,9 @@ export function renderEditorFrame(params: {
       top,
       width: drawW,
       height: drawH,
-      handleX: left + drawW,
-      handleY: top + drawH,
-      handleSize: handleSize * 1.6,
+      handleX: rotatedHandleX,
+      handleY: rotatedHandleY,
+      handleSize: handleSize * 1.8,
     });
   };
 
@@ -2598,9 +2612,12 @@ export function renderEditorFrame(params: {
     const boxLeft = centerX - boxWidth / 2;
     const boxTop = centerY - boxHeight / 2;
 
+    const textRotationRad = ((overlay.rotation ?? 0) * Math.PI) / 180;
+
     ctx.save();
     ctx.globalAlpha = anim.alphaMult;
     ctx.translate(centerX, centerY);
+    if (textRotationRad !== 0) ctx.rotate(textRotationRad);
     ctx.scale(anim.scaleMult, anim.scaleMult);
     ctx.translate(-centerX, -centerY);
 
@@ -2653,10 +2670,12 @@ export function renderEditorFrame(params: {
 
     if (showSelectionBox && overlay.id === selectedTextId) {
       ctx.save();
+      ctx.translate(centerX, centerY);
+      if (textRotationRad !== 0) ctx.rotate(textRotationRad);
       ctx.strokeStyle = '#3B82F6';
       ctx.lineWidth = Math.max(2, 2 * scaleFactor);
       ctx.setLineDash([6 * scaleFactor, 4 * scaleFactor]);
-      ctx.strokeRect(boxLeft - 4, boxTop - 4, boxWidth + 8, boxHeight + 8);
+      ctx.strokeRect(-boxWidth / 2 - 4, -boxHeight / 2 - 4, boxWidth + 8, boxHeight + 8);
       ctx.setLineDash([]);
       ctx.restore();
     }

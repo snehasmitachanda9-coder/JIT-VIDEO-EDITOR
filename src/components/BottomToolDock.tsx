@@ -1,0 +1,2422 @@
+import {useRef, useState, type ChangeEvent} from 'react';
+import {
+  ArrowLeftRight,
+  Check,
+  CloudRain,
+  CloudSnow,
+  Copy,
+  Eraser,
+  Film,
+  FlipHorizontal,
+  FlipVertical,
+  Gauge,
+  Image as ImageIcon,
+  Layers,
+  Music,
+  Play,
+  Plus,
+  RotateCcw,
+  Scissors,
+  Search,
+  Sliders,
+  Smile,
+  Snowflake,
+  Sparkles,
+  Trash2,
+  Type as TypeIcon,
+  Upload,
+  Volume2,
+  VolumeX,
+  Wind,
+} from 'lucide-react';
+import type {
+  AIStudioCaption,
+  AIStudioResult,
+  AspectRatioPreset,
+  AudioAsset,
+  AudioEffectsConfig,
+  AudioSettings,
+  BackgroundRemovalConfig,
+  BackgroundRemovalMode,
+  BackgroundReplacementType,
+  BeatSyncAnalysis,
+  BottomToolId,
+  BuiltInSfxKind,
+  ClipTransition,
+  FilterPreset,
+  MediaAsset,
+  MotionTransform,
+  OverlayAnimationPreset,
+  OverlayLayerItem,
+  SelectedTimelineItem,
+  SpeedRampMode,
+  StickerKind,
+  TextOverlayItem,
+  TimelineAudioClip,
+  TimelineEffectItem,
+  TimelineEffectType,
+  TimelineVideoClip,
+  TransitionType,
+  VideoFilters,
+  VoiceChangerPreset,
+} from '../types/editor';
+import {warmUpSelfieSegmentation} from '../utils/backgroundRemover';
+import {
+  EFFECT_CATALOG,
+  FX34_CATALOG,
+  FX34_SUBGROUP_LABELS,
+  JIT_LOGO_URL,
+  OVERLAY_ANIMATION_OPTIONS,
+  TRANSITION_OPTIONS,
+  WATERMARK_CORNER_POSITIONS,
+  type Effect34Subgroup,
+  type WatermarkCorner,
+} from '../utils/effectCatalog';
+import {formatTime} from '../utils/formatTime';
+import {BUILT_IN_SFX_LIST, playSfxPreview} from '../utils/soundEffects';
+import {STICKER_CATALOG} from '../utils/stickerRenderer';
+import {computeVideoTimelineSegments, getAudioClipDuration} from '../utils/timelineMath';
+import {EffectPreviewCard} from './EffectPreviewCard';
+
+interface BottomToolDockProps {
+  activeTool: BottomToolId | null;
+  onSelectTool: (tool: BottomToolId | null) => void;
+  // Shared timeline / selection context
+  selectedItem: SelectedTimelineItem;
+  currentTime: number;
+  totalDuration: number;
+  canSplit: boolean;
+  canFreeze: boolean;
+  onSplitSelected: () => void;
+  onFreezeFrame: () => void;
+  onDeleteSelected: () => void;
+  // Video & Motion
+  videoClips: TimelineVideoClip[];
+  selectedVideoClipId: string | null;
+  transitionTargetClipId: string | null;
+  onSelectVideoClip: (id: string) => void;
+  onTrimVideoClip: (id: string, trimStart: number, trimEnd: number) => void;
+  onToggleReverseClip: (clipId?: string) => void;
+  onUpdateClipTransition: (clipId: string, transition: ClipTransition) => void;
+  motionTransform: MotionTransform;
+  onUpdateMotionTransform: (patch: Partial<MotionTransform>) => void;
+  onResetMotionTransform: () => void;
+  // Effects
+  effectItems: TimelineEffectItem[];
+  selectedEffect: TimelineEffectItem | null;
+  onSelectEffectItem: (id: string) => void;
+  onAddTimelineEffect: (type: TimelineEffectType) => void;
+  onUpdateEffectItem: (id: string, patch: Partial<TimelineEffectItem>) => void;
+  onDeleteEffectItem: (id: string) => void;
+  // Color Filters & Face Glow
+  filters: VideoFilters;
+  onUpdateFilters: (patch: Partial<VideoFilters>) => void;
+  onApplyFilterPreset: (preset: FilterPreset) => void;
+  onResetFilters: () => void;
+  // Media, PIP & BG Cut
+  mediaAssets: MediaAsset[];
+  onTriggerMediaUpload: () => void;
+  onAddVideoToTimeline: (asset: MediaAsset) => void;
+  onAddOverlayToTimeline: (asset: MediaAsset) => void;
+  onRemoveMediaAsset: (id: string) => void;
+  overlayLayers: OverlayLayerItem[];
+  selectedOverlay: OverlayLayerItem | null;
+  onSelectOverlay: (id: string) => void;
+  onUpdateOverlay: (id: string, patch: Partial<OverlayLayerItem>) => void;
+  onDeleteOverlay: (id: string) => void;
+  onAddStickerOverlay: (kind: StickerKind) => void;
+  onAddJitLogoWatermark: (corner: WatermarkCorner) => void;
+  bgTargetKey: string;
+  onChangeBgTargetKey: (key: string) => void;
+  mainBgRemoval: BackgroundRemovalConfig;
+  onUpdateMainBgRemoval: (patch: Partial<BackgroundRemovalConfig>) => void;
+  onUpdateOverlayBgRemoval: (
+    overlayId: string,
+    patch: Partial<BackgroundRemovalConfig>
+  ) => void;
+  onUploadBackgroundReplacement: (file: File) => void;
+  // Text
+  textOverlays: TextOverlayItem[];
+  selectedTextId: string | null;
+  onAddTextOverlay: () => void;
+  onSelectTextOverlay: (id: string) => void;
+  onUpdateTextOverlay: (id: string, patch: Partial<TextOverlayItem>) => void;
+  onDeleteTextOverlay: (id: string) => void;
+  // Audio & Speed
+  audioAssets: AudioAsset[];
+  audioClips: TimelineAudioClip[];
+  audioSettings: AudioSettings;
+  selectedAudioClip: TimelineAudioClip | null;
+  beatSync: BeatSyncAnalysis | null;
+  beatAnalyzing: boolean;
+  beatError: string | null;
+  onAnalyzeBeats: (clipId: string) => void;
+  onClearBeats: () => void;
+  onSeek: (time: number) => void;
+  onUploadAudioFiles: (files: FileList | File[]) => void;
+  onAddAudioToTimeline: (asset: AudioAsset) => void;
+  onUpdateAudioClip: (id: string, patch: Partial<TimelineAudioClip>) => void;
+  onAddBuiltInSfx: (kind: BuiltInSfxKind) => void;
+  onUpdateAudioSettings: (patch: Partial<AudioSettings>) => void;
+  // AI Studio
+  clipNames: string[];
+  aspectRatio: AspectRatioPreset;
+  onCaptureFrameDataUrl: () => string | null;
+  onAddAICaption: (caption: AIStudioCaption) => void;
+  onAddAllAICaptions: (captions: AIStudioCaption[]) => void;
+}
+
+const TOOL_BUTTONS: Array<{
+  id: BottomToolId;
+  label: string;
+  icon: typeof Scissors;
+}> = [
+  {id: 'trim', label: 'TRIM', icon: Scissors},
+  {id: 'music', label: 'MUSIC', icon: Music},
+  {id: 'text', label: 'TEXT', icon: TypeIcon},
+  {id: 'sticker', label: 'STICKER', icon: Smile},
+  {id: 'effect', label: 'EFFECT', icon: Sparkles},
+  {id: 'filter', label: 'FILTER', icon: Sliders},
+  {id: 'speed', label: 'SPEED', icon: Gauge},
+  {id: 'pip', label: 'PIP', icon: Layers},
+];
+
+const FILTER_PRESETS: Array<{
+  id: FilterPreset;
+  label: string;
+  swatch: string;
+}> = [
+  {id: 'none', label: 'Original', swatch: 'from-zinc-600 to-zinc-800'},
+  {id: 'teal-orange', label: 'Teal & Orange', swatch: 'from-cyan-500 to-orange-500'},
+  {id: 'cyberpunk', label: 'Cyberpunk', swatch: 'from-fuchsia-500 to-cyan-400'},
+  {id: 'noir', label: 'Noir B&W', swatch: 'from-zinc-200 to-zinc-900'},
+  {id: 'warm-sunset', label: 'Sunset', swatch: 'from-amber-400 to-rose-500'},
+  {id: 'cinematic', label: 'Cinema', swatch: 'from-amber-700 to-slate-800'},
+  {id: 'vintage', label: 'Vintage', swatch: 'from-yellow-700 to-stone-700'},
+  {id: 'bw', label: 'B&W', swatch: 'from-zinc-300 to-zinc-700'},
+  {id: 'warm', label: 'Warm', swatch: 'from-orange-400 to-amber-700'},
+  {id: 'glitch', label: 'Glitch', swatch: 'from-emerald-400 to-purple-600'},
+];
+
+const FONT_OPTIONS = [
+  {label: 'Plus Jakarta Sans', value: 'Plus Jakarta Sans'},
+  {label: 'Outfit', value: 'Outfit'},
+  {label: 'JetBrains Mono', value: 'JetBrains Mono'},
+  {label: 'Georgia', value: 'Georgia'},
+  {label: 'Impact', value: 'Impact'},
+];
+
+const TEXT_COLORS = [
+  '#FFFFFF',
+  '#FACC15',
+  '#38BDF8',
+  '#F87171',
+  '#4ADE80',
+  '#09090B',
+];
+
+const CHROMA_SWATCHES = [
+  {label: 'Green', hex: '#00FF00'},
+  {label: 'Studio', hex: '#00B140'},
+  {label: 'Blue', hex: '#0047BB'},
+];
+
+const SPEED_PRESETS = [0.25, 0.5, 1, 1.5, 2, 3, 4];
+
+export function BottomToolDock(props: BottomToolDockProps) {
+  const {activeTool, onSelectTool} = props;
+
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const bgFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [trimSection, setTrimSection] = useState<'edit' | 'transition'>('edit');
+  const [musicSection, setMusicSection] = useState<
+    'tracks' | 'mix' | 'fx' | 'beats'
+  >('tracks');
+  const [effectSection, setEffectSection] = useState<
+    'fx34' | 'weather' | 'motion' | 'selected'
+  >('fx34');
+  const [fxSubgroup, setFxSubgroup] = useState<Effect34Subgroup>('all');
+  const [fxSearch, setFxSearch] = useState('');
+  const [pipSection, setPipSection] = useState<'media' | 'bg' | 'ai'>('media');
+  const [watermarkCorner, setWatermarkCorner] =
+    useState<WatermarkCorner>('top-right');
+  const [previewingSfx, setPreviewingSfx] = useState<BuiltInSfxKind | null>(
+    null
+  );
+
+  // AI Studio local state
+  const [aiTopic, setAiTopic] = useState('');
+  const [aiTone, setAiTone] = useState('Engaging');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<AIStudioResult | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [addedCaptionKeys, setAddedCaptionKeys] = useState<Set<number>>(
+    new Set()
+  );
+
+  const selectedText =
+    props.textOverlays.find((t) => t.id === props.selectedTextId) ?? null;
+
+  const activeVideoClip =
+    props.videoClips.find((c) => c.id === props.selectedVideoClipId) ??
+    (() => {
+      const segs = computeVideoTimelineSegments(
+        props.videoClips,
+        props.audioSettings.playbackSpeed,
+        props.effectItems
+      );
+      const match = segs.find(
+        (s) =>
+          props.currentTime >= s.timelineStart &&
+          props.currentTime <= s.timelineEnd
+      );
+      return match?.clip ?? props.videoClips[0] ?? null;
+    })();
+
+  const transitionableClips = props.videoClips.slice(1);
+  const activeTransitionClip =
+    transitionableClips.find(
+      (c) =>
+        c.id === (props.transitionTargetClipId ?? props.selectedVideoClipId)
+    ) ??
+    transitionableClips[0] ??
+    null;
+
+  const targetOverlay =
+    props.bgTargetKey !== 'main'
+      ? props.overlayLayers.find((l) => l.id === props.bgTargetKey) ?? null
+      : null;
+  const activeBgConfig = targetOverlay
+    ? targetOverlay.bgRemoval
+    : props.mainBgRemoval;
+
+  const updateTargetBgRemoval = (patch: Partial<BackgroundRemovalConfig>) => {
+    if (patch.mode === 'ai-person') {
+      void warmUpSelfieSegmentation();
+    }
+    if (targetOverlay) {
+      props.onUpdateOverlayBgRemoval(targetOverlay.id, patch);
+    } else {
+      props.onUpdateMainBgRemoval(patch);
+    }
+  };
+
+  const updateAudioEffects = (patch: Partial<AudioEffectsConfig>) => {
+    props.onUpdateAudioSettings({
+      effects: {
+        ...props.audioSettings.effects,
+        ...patch,
+      },
+    });
+  };
+
+  const handleAudioFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (event.target.files && event.target.files.length > 0) {
+      props.onUploadAudioFiles(event.target.files);
+      event.target.value = '';
+    }
+  };
+
+  const handleBgFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      props.onUploadBackgroundReplacement(file);
+      event.target.value = '';
+    }
+  };
+
+  const handleCopy = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1500);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleGenerateAI = async () => {
+    setAiLoading(true);
+    setAiError(null);
+    setAddedCaptionKeys(new Set());
+    try {
+      const frameDataUrl = props.onCaptureFrameDataUrl();
+      const response = await fetch('/api/gemini/studio', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          topic: aiTopic,
+          clipNames: props.clipNames,
+          durationSeconds: Math.max(5, props.totalDuration || 15),
+          aspectRatio: props.aspectRatio,
+          tone: aiTone,
+          frameDataUrl: frameDataUrl ?? undefined,
+        }),
+      });
+      const rawText = await response.text();
+      let data: Partial<AIStudioResult> & {error?: string} = {};
+      try {
+        data = JSON.parse(rawText) as Partial<AIStudioResult> & {
+          error?: string;
+        };
+      } catch {
+        throw new Error(
+          response.ok
+            ? 'Received an invalid response from AI Studio.'
+            : `AI Studio service unavailable (${response.status}).`
+        );
+      }
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to generate AI suggestions.');
+      }
+      setAiResult({
+        titles: Array.isArray(data.titles) ? data.titles : [],
+        description:
+          typeof data.description === 'string' ? data.description : '',
+        hashtags: Array.isArray(data.hashtags) ? data.hashtags : [],
+        captions: Array.isArray(data.captions) ? data.captions : [],
+      });
+    } catch (err) {
+      setAiError(
+        err instanceof Error ? err.message : 'Unable to reach AI Studio.'
+      );
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const filteredFx34 = FX34_CATALOG.filter((item) => {
+    if (fxSubgroup !== 'all' && item.subgroup !== fxSubgroup) return false;
+    const q = fxSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      item.name.toLowerCase().includes(q) ||
+      item.description.toLowerCase().includes(q)
+    );
+  });
+
+  const weatherEffects = EFFECT_CATALOG.filter((e) => e.category === 'weather');
+  const motionEffects = EFFECT_CATALOG.filter((e) => e.category === 'motion');
+  const studioEffects = EFFECT_CATALOG.filter(
+    (e) => e.category === 'studio' || e.category === 'cinema'
+  );
+
+  // Default state: Clean 8-button Bottom Icon Bar
+  if (activeTool === null) {
+    return (
+      <nav
+        aria-label="Editor Tool Bar"
+        className="h-full min-h-[76px] border-t border-zinc-800/80 bg-[#12151B] flex items-center justify-start sm:justify-center overflow-x-auto no-scrollbar px-2 sm:px-4 gap-1 sm:gap-2"
+      >
+        {TOOL_BUTTONS.map(({id, label, icon: Icon}) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => onSelectTool(id)}
+            className="min-w-[64px] sm:min-w-[74px] h-[64px] shrink-0 rounded-lg border border-transparent hover:border-zinc-700/80 hover:bg-[#191E27] active:bg-zinc-800 flex flex-col items-center justify-center gap-1.5 text-zinc-200 hover:text-white transition-colors"
+          >
+            <Icon className="w-5 h-5 text-zinc-100" aria-hidden="true" />
+            <span className="text-[10px] font-semibold tracking-wider uppercase">
+              {label}
+            </span>
+          </button>
+        ))}
+      </nav>
+    );
+  }
+
+  const activeToolMeta = TOOL_BUTTONS.find((t) => t.id === activeTool)!;
+  const effectiveTrimTab = props.transitionTargetClipId
+    ? 'transition'
+    : trimSection;
+  const effectiveEffectTab =
+    props.selectedEffect && effectSection === 'selected'
+      ? 'selected'
+      : effectSection === 'selected' && !props.selectedEffect
+        ? 'fx34'
+        : effectSection;
+
+  return (
+    <section
+      aria-label={`${activeToolMeta.label} Options`}
+      className="h-full min-h-[120px] border-t border-zinc-800/80 bg-[#12151B] flex flex-col overflow-hidden"
+    >
+      {/* Hidden File Inputs */}
+      <input
+        ref={audioInputRef}
+        type="file"
+        accept="audio/mpeg,audio/mp3,audio/wav,.mp3,.wav"
+        multiple
+        onChange={handleAudioFileChange}
+        className="sr-only"
+      />
+      <input
+        ref={bgFileInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,.png,.jpg,.jpeg,.webp,.mp4,.webm"
+        onChange={handleBgFileChange}
+        className="sr-only"
+      />
+
+      {/* Compact Tray Header with Sub-Mode Tabs + Bottom-Right Checkmark (✓ Done) */}
+      <div className="h-9 shrink-0 border-b border-zinc-800/80 bg-[#0F1217] px-2.5 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar min-w-0">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-200 whitespace-nowrap shrink-0 mr-1">
+            {activeToolMeta.label}
+          </span>
+
+          {activeTool === 'trim' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setTrimSection('edit')}
+                className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap ${
+                  effectiveTrimTab === 'edit'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-zinc-800/80 text-zinc-300 hover:text-white'
+                }`}
+              >
+                Trim &amp; Split
+              </button>
+              <button
+                type="button"
+                onClick={() => setTrimSection('transition')}
+                className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap ${
+                  effectiveTrimTab === 'transition'
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-zinc-800/80 text-zinc-300 hover:text-white'
+                }`}
+              >
+                Transitions
+              </button>
+            </>
+          )}
+
+          {activeTool === 'music' &&
+            (
+              [
+                {id: 'tracks', label: 'Tracks & SFX'},
+                {id: 'mix', label: 'Volume & Fade'},
+                {id: 'fx', label: 'Studio FX'},
+                {id: 'beats', label: 'Beat Sync'},
+              ] as const
+            ).map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setMusicSection(sub.id)}
+                className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap ${
+                  musicSection === sub.id
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-zinc-800/80 text-zinc-300 hover:text-white'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+
+          {activeTool === 'effect' && (
+            <>
+              {(
+                [
+                  {id: 'fx34', label: '34 FX'},
+                  {id: 'weather', label: 'Weather'},
+                  {id: 'motion', label: 'Motion & VFX'},
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setEffectSection(sub.id)}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap ${
+                    effectiveEffectTab === sub.id
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-zinc-800/80 text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+              {props.selectedEffect && (
+                <button
+                  type="button"
+                  onClick={() => setEffectSection('selected')}
+                  className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap ${
+                    effectiveEffectTab === 'selected'
+                      ? 'bg-emerald-600 text-white'
+                      : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  }`}
+                >
+                  Edit FX ({Math.round(props.selectedEffect.intensity * 100)}%)
+                </button>
+              )}
+            </>
+          )}
+
+          {activeTool === 'pip' &&
+            (
+              [
+                {id: 'media', label: 'Media & PIP'},
+                {id: 'bg', label: 'BG Cut'},
+                {id: 'ai', label: 'AI Studio'},
+              ] as const
+            ).map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setPipSection(sub.id)}
+                className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap ${
+                  pipSection === sub.id
+                    ? 'bg-blue-600 text-white'
+                    : 'bg-zinc-800/80 text-zinc-300 hover:text-white'
+                }`}
+              >
+                {sub.label}
+              </button>
+            ))}
+        </div>
+
+        {/* Done (✓) Button */}
+        <button
+          type="button"
+          onClick={() => onSelectTool(null)}
+          aria-label="Done"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold shrink-0 transition-colors"
+        >
+          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Done</span>
+        </button>
+      </div>
+
+      {/* Scrollable Tool Controls Content */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2">
+        {/* ================= TRIM ================= */}
+        {activeTool === 'trim' && (
+          <div className="space-y-2">
+            {effectiveTrimTab === 'edit' ? (
+              <>
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                  <button
+                    type="button"
+                    disabled={!props.canSplit}
+                    onClick={props.onSplitSelected}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      props.canSplit
+                        ? 'border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-100'
+                        : 'border-zinc-800 bg-zinc-900/50 text-zinc-600 cursor-not-allowed'
+                    }`}
+                  >
+                    <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Split</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!props.canFreeze}
+                    onClick={props.onFreezeFrame}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      props.canFreeze
+                        ? 'border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200'
+                        : 'border-zinc-800 bg-zinc-900/50 text-zinc-600 cursor-not-allowed'
+                    }`}
+                  >
+                    <Snowflake className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Freeze 3s</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!props.selectedItem}
+                    onClick={props.onDeleteSelected}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      props.selectedItem
+                        ? 'border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-200'
+                        : 'border-zinc-800 bg-zinc-900/50 text-zinc-600 cursor-not-allowed'
+                    }`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Delete</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateMotionTransform({
+                        flipH: !props.motionTransform.flipH,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      props.motionTransform.flipH
+                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                        : 'border-zinc-700 bg-[#0D1015] text-zinc-300'
+                    }`}
+                  >
+                    <FlipHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Flip H</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateMotionTransform({
+                        flipV: !props.motionTransform.flipV,
+                      })
+                    }
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      props.motionTransform.flipV
+                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                        : 'border-zinc-700 bg-[#0D1015] text-zinc-300'
+                    }`}
+                  >
+                    <FlipVertical className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Flip V</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={props.onResetMotionTransform}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-zinc-700 bg-[#0D1015] text-zinc-300 hover:text-white text-[11px] font-medium whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>Reset Crop</span>
+                  </button>
+                </div>
+
+                {activeVideoClip && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-zinc-800/70">
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>In Point</span>
+                        <span className="font-mono text-zinc-200">
+                          {activeVideoClip.trimStart.toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.max(0, activeVideoClip.trimEnd - 0.3)}
+                        step={0.1}
+                        value={activeVideoClip.trimStart}
+                        onChange={(e) =>
+                          props.onTrimVideoClip(
+                            activeVideoClip.id,
+                            Number(e.target.value),
+                            activeVideoClip.trimEnd
+                          )
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>Out Point</span>
+                        <span className="font-mono text-zinc-200">
+                          {activeVideoClip.trimEnd.toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={activeVideoClip.trimStart + 0.3}
+                        max={
+                          activeVideoClip.kind === 'freeze'
+                            ? 30
+                            : activeVideoClip.sourceDuration
+                        }
+                        step={0.1}
+                        value={activeVideoClip.trimEnd}
+                        onChange={(e) =>
+                          props.onTrimVideoClip(
+                            activeVideoClip.id,
+                            activeVideoClip.trimStart,
+                            Number(e.target.value)
+                          )
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>Zoom</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round(props.motionTransform.zoom)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={50}
+                        max={300}
+                        step={5}
+                        value={props.motionTransform.zoom}
+                        onChange={(e) =>
+                          props.onUpdateMotionTransform({
+                            zoom: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>Rotate</span>
+                        <span className="font-mono text-zinc-200">
+                          {props.motionTransform.rotate}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        value={props.motionTransform.rotate}
+                        onChange={(e) =>
+                          props.onUpdateMotionTransform({
+                            rotate: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="space-y-2">
+                {transitionableClips.length === 0 || !activeTransitionClip ? (
+                  <p className="text-[11px] text-zinc-400 py-2">
+                    Add 2 or more video clips on the timeline, then tap a{' '}
+                    <span className="font-mono text-zinc-200">|</span> seam to
+                    apply transitions.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {transitionableClips.map((c, idx) => (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() => props.onSelectVideoClip(c.id)}
+                          className={`px-2 py-1 rounded text-[10px] font-medium border whitespace-nowrap ${
+                            activeTransitionClip.id === c.id
+                              ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                              : 'border-zinc-800 bg-[#0D1015] text-zinc-300'
+                          }`}
+                        >
+                          Seam #{idx + 1} · {c.name}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                      {TRANSITION_OPTIONS.map((opt) => {
+                        const active =
+                          activeTransitionClip.transitionIn.type === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() =>
+                              props.onUpdateClipTransition(
+                                activeTransitionClip.id,
+                                {
+                                  ...activeTransitionClip.transitionIn,
+                                  type: opt.id as TransitionType,
+                                }
+                              )
+                            }
+                            className={`px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                              active
+                                ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                                : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-700'
+                            }`}
+                          >
+                            <ArrowLeftRight
+                              className="w-3 h-3 inline mr-1 opacity-75"
+                              aria-hidden="true"
+                            />
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeTransitionClip.transitionIn.type !== 'none' && (
+                      <div className="flex items-center gap-3">
+                        <span className="text-[10px] text-zinc-400 whitespace-nowrap">
+                          Duration:{' '}
+                          <strong className="font-mono text-zinc-200">
+                            {activeTransitionClip.transitionIn.duration.toFixed(
+                              1
+                            )}
+                            s
+                          </strong>
+                        </span>
+                        <input
+                          type="range"
+                          min={0.3}
+                          max={2.5}
+                          step={0.1}
+                          value={activeTransitionClip.transitionIn.duration}
+                          onChange={(e) =>
+                            props.onUpdateClipTransition(
+                              activeTransitionClip.id,
+                              {
+                                ...activeTransitionClip.transitionIn,
+                                duration: Number(e.target.value),
+                              }
+                            )
+                          }
+                          className="w-40 accent-blue-500"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= MUSIC ================= */}
+        {activeTool === 'music' && (
+          <div className="space-y-2">
+            {musicSection === 'tracks' && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <button
+                    type="button"
+                    onClick={() => audioInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-medium text-emerald-200 whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Upload MP3 / WAV</span>
+                  </button>
+
+                  {props.audioAssets.map((asset) => (
+                    <button
+                      key={asset.id}
+                      type="button"
+                      onClick={() => props.onAddAudioToTimeline(asset)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-zinc-700 bg-[#0D1015] hover:border-emerald-400 text-[11px] text-zinc-200 whitespace-nowrap shrink-0"
+                    >
+                      <Plus className="w-3 h-3 text-emerald-400" />
+                      <span className="max-w-[110px] truncate">{asset.name}</span>
+                      <span className="text-[10px] font-mono text-zinc-400">
+                        {formatTime(asset.duration)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <span className="text-[10px] font-semibold uppercase text-zinc-500 whitespace-nowrap shrink-0">
+                    SFX:
+                  </span>
+                  {BUILT_IN_SFX_LIST.map((sfx) => {
+                    const icon =
+                      sfx.kind === 'whoosh'
+                        ? '💨'
+                        : sfx.kind === 'pop'
+                          ? '🫧'
+                          : sfx.kind === 'clap'
+                            ? '👏'
+                            : '😂';
+                    return (
+                      <div
+                        key={sfx.kind}
+                        className="inline-flex items-center rounded-md border border-zinc-800 bg-[#0D1015] overflow-hidden shrink-0"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPreviewingSfx(sfx.kind);
+                            void playSfxPreview(sfx.kind).finally(() =>
+                              setPreviewingSfx((p) =>
+                                p === sfx.kind ? null : p
+                              )
+                            );
+                          }}
+                          title={`Preview ${sfx.name}`}
+                          className={`px-1.5 py-1 text-zinc-300 hover:bg-zinc-800 ${
+                            previewingSfx === sfx.kind ? 'text-emerald-300' : ''
+                          }`}
+                        >
+                          <Play className="w-3 h-3" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => props.onAddBuiltInSfx(sfx.kind)}
+                          className="px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-emerald-500/20 hover:text-emerald-200 border-l border-zinc-800 whitespace-nowrap"
+                        >
+                          {icon} {sfx.name}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {musicSection === 'mix' && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="rounded-md border border-zinc-800 bg-[#0D1015] p-2">
+                  <div className="flex items-center justify-between text-[10px] mb-1">
+                    <span className="text-zinc-300 font-medium">Video Vol</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-zinc-200">
+                        {Math.round(props.audioSettings.videoVolume * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateAudioSettings({
+                            videoMuted: !props.audioSettings.videoMuted,
+                          })
+                        }
+                        aria-label="Toggle video mute"
+                        className="text-zinc-300 hover:text-white"
+                      >
+                        {props.audioSettings.videoMuted ? (
+                          <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={props.audioSettings.videoVolume}
+                    onChange={(e) =>
+                      props.onUpdateAudioSettings({
+                        videoVolume: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-blue-500"
+                  />
+                </div>
+
+                <div className="rounded-md border border-zinc-800 bg-[#0D1015] p-2">
+                  <div className="flex items-center justify-between text-[10px] mb-1">
+                    <span className="text-zinc-300 font-medium">Music Vol</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono text-zinc-200">
+                        {Math.round(props.audioSettings.musicVolume * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateAudioSettings({
+                            musicMuted: !props.audioSettings.musicMuted,
+                          })
+                        }
+                        aria-label="Toggle music mute"
+                        className="text-zinc-300 hover:text-white"
+                      >
+                        {props.audioSettings.musicMuted ? (
+                          <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={props.audioSettings.musicVolume}
+                    onChange={(e) =>
+                      props.onUpdateAudioSettings({
+                        musicVolume: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-emerald-500"
+                  />
+                </div>
+
+                {props.selectedAudioClip ? (
+                  <div className="rounded-md border border-emerald-500/40 bg-[#0D1015] p-2 grid grid-cols-3 gap-1.5">
+                    <div>
+                      <div className="flex justify-between text-[9px] text-zinc-400">
+                        <span>Clip</span>
+                        <span className="font-mono">
+                          {Math.round(
+                            (props.selectedAudioClip.volume ?? 1) * 100
+                          )}
+                          %
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1.5}
+                        step={0.05}
+                        value={props.selectedAudioClip.volume ?? 1}
+                        onChange={(e) =>
+                          props.onUpdateAudioClip(props.selectedAudioClip!.id, {
+                            volume: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[9px] text-zinc-400">
+                        <span>Fade In</span>
+                        <span className="font-mono">
+                          {(props.selectedAudioClip.fadeIn ?? 0).toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.min(
+                          5,
+                          getAudioClipDuration(props.selectedAudioClip)
+                        )}
+                        step={0.1}
+                        value={props.selectedAudioClip.fadeIn ?? 0}
+                        onChange={(e) =>
+                          props.onUpdateAudioClip(props.selectedAudioClip!.id, {
+                            fadeIn: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[9px] text-zinc-400">
+                        <span>Fade Out</span>
+                        <span className="font-mono">
+                          {(props.selectedAudioClip.fadeOut ?? 0).toFixed(1)}s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={Math.min(
+                          5,
+                          getAudioClipDuration(props.selectedAudioClip)
+                        )}
+                        step={0.1}
+                        value={props.selectedAudioClip.fadeOut ?? 0}
+                        onChange={(e) =>
+                          props.onUpdateAudioClip(props.selectedAudioClip!.id, {
+                            fadeOut: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-md border border-dashed border-zinc-800 bg-[#0D1015] p-2 flex items-center justify-center text-[10px] text-zinc-500">
+                    Tap an audio block on the timeline for clip Fade In/Out
+                  </div>
+                )}
+              </div>
+            )}
+
+            {musicSection === 'fx' && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <select
+                    aria-label="Audio FX target"
+                    value={props.audioSettings.effects.target}
+                    onChange={(e) =>
+                      updateAudioEffects({
+                        target: e.target.value as 'both' | 'video' | 'music',
+                      })
+                    }
+                    className="rounded border border-zinc-700 bg-[#0D1015] px-2 py-1 text-[10px] text-zinc-200 shrink-0"
+                  >
+                    <option value="both">All Audio</option>
+                    <option value="video">Video Only</option>
+                    <option value="music">Music Only</option>
+                  </select>
+                  {(
+                    [
+                      {id: 'normal', label: 'Normal'},
+                      {id: 'deep', label: 'Deep'},
+                      {id: 'chipmunk', label: 'Chipmunk'},
+                      {id: 'robot', label: 'Robot'},
+                      {id: 'radio', label: 'Radio'},
+                    ] as Array<{id: VoiceChangerPreset; label: string}>
+                  ).map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        const defaultPitch =
+                          preset.id === 'deep'
+                            ? -5
+                            : preset.id === 'chipmunk'
+                              ? 7
+                              : preset.id === 'normal'
+                                ? 0
+                                : props.audioSettings.effects.pitchSemitones;
+                        updateAudioEffects({
+                          voicePreset: preset.id,
+                          pitchSemitones: defaultPitch,
+                        });
+                      }}
+                      className={`px-2 py-1 rounded border text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                        props.audioSettings.effects.voicePreset === preset.id
+                          ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                          : 'border-zinc-800 bg-[#0D1015] text-zinc-300'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-[#0D1015] text-[10px] text-zinc-200 whitespace-nowrap shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={props.audioSettings.effects.noiseReductionEnabled}
+                      onChange={(e) =>
+                        updateAudioEffects({
+                          noiseReductionEnabled: e.target.checked,
+                        })
+                      }
+                      className="accent-emerald-500"
+                    />
+                    <span>Denoise</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-[#0D1015] text-[10px] text-zinc-200 whitespace-nowrap shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={props.audioSettings.effects.voiceEnhanceEnabled}
+                      onChange={(e) =>
+                        updateAudioEffects({
+                          voiceEnhanceEnabled: e.target.checked,
+                        })
+                      }
+                      className="accent-sky-500"
+                    />
+                    <span>Voice Clarity</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-800 bg-[#0D1015] text-[10px] text-zinc-200 whitespace-nowrap shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={props.audioSettings.effects.autoVolumeEnabled}
+                      onChange={(e) =>
+                        updateAudioEffects({autoVolumeEnabled: e.target.checked})
+                      }
+                      className="accent-blue-500"
+                    />
+                    <span>Normalize</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Pitch</span>
+                      <span className="font-mono text-zinc-200">
+                        {props.audioSettings.effects.pitchSemitones} st
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-12}
+                      max={12}
+                      step={1}
+                      value={props.audioSettings.effects.pitchSemitones}
+                      onChange={(e) =>
+                        updateAudioEffects({
+                          pitchSemitones: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <label className="inline-flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={props.audioSettings.effects.echoEnabled}
+                          onChange={(e) =>
+                            updateAudioEffects({echoEnabled: e.target.checked})
+                          }
+                          className="accent-blue-500"
+                        />
+                        <span>Echo</span>
+                      </label>
+                      <span className="font-mono">
+                        {props.audioSettings.effects.echoAmount}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      disabled={!props.audioSettings.effects.echoEnabled}
+                      value={props.audioSettings.effects.echoAmount}
+                      onChange={(e) =>
+                        updateAudioEffects({echoAmount: Number(e.target.value)})
+                      }
+                      className="w-full accent-blue-500 disabled:opacity-40"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <label className="inline-flex items-center gap-1">
+                        <input
+                          type="checkbox"
+                          checked={props.audioSettings.effects.reverbEnabled}
+                          onChange={(e) =>
+                            updateAudioEffects({reverbEnabled: e.target.checked})
+                          }
+                          className="accent-blue-500"
+                        />
+                        <span>Reverb</span>
+                      </label>
+                      <span className="font-mono">
+                        {props.audioSettings.effects.reverbAmount}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      disabled={!props.audioSettings.effects.reverbEnabled}
+                      value={props.audioSettings.effects.reverbAmount}
+                      onChange={(e) =>
+                        updateAudioEffects({
+                          reverbAmount: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500 disabled:opacity-40"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {musicSection === 'beats' && (
+              <div className="flex items-center gap-2 flex-wrap">
+                {props.audioClips.length === 0 ? (
+                  <p className="text-[11px] text-zinc-400">
+                    Upload or add an audio track first to detect BPM beats.
+                  </p>
+                ) : (
+                  (() => {
+                    const beatClip =
+                      props.selectedAudioClip ?? props.audioClips[0];
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          disabled={props.beatAnalyzing}
+                          onClick={() => props.onAnalyzeBeats(beatClip.id)}
+                          className="px-3 py-1.5 rounded-md bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-[11px] font-semibold text-zinc-950"
+                        >
+                          {props.beatAnalyzing
+                            ? 'Analyzing...'
+                            : `Detect Beats (${beatClip.name})`}
+                        </button>
+                        {props.beatSync && (
+                          <>
+                            <span className="text-[11px] font-mono text-amber-200 px-2 py-1 rounded bg-amber-500/15 border border-amber-500/30">
+                              {props.beatSync.bpm} BPM ·{' '}
+                              {props.beatSync.beatTimes.length} beats
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextBeat =
+                                  props.beatSync!.beatTimes.find(
+                                    (t) => t > props.currentTime + 0.05
+                                  ) ?? props.beatSync!.beatTimes[0];
+                                props.onSeek(nextBeat);
+                              }}
+                              className="px-2.5 py-1 rounded-md border border-zinc-700 bg-[#0D1015] text-[11px] text-zinc-200 hover:text-white"
+                            >
+                              Jump to Next Beat
+                            </button>
+                            <button
+                              type="button"
+                              onClick={props.onClearBeats}
+                              className="px-2 py-1 text-[10px] text-zinc-400 hover:text-zinc-200"
+                            >
+                              Clear
+                            </button>
+                          </>
+                        )}
+                        {props.beatError && (
+                          <span className="text-[10px] text-rose-400">
+                            {props.beatError}
+                          </span>
+                        )}
+                      </>
+                    );
+                  })()
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= TEXT ================= */}
+        {activeTool === 'text' && (
+          <div className="space-y-2">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={props.onAddTextOverlay}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add Text</span>
+              </button>
+
+              {props.textOverlays.map((txt) => (
+                <button
+                  key={txt.id}
+                  type="button"
+                  onClick={() => props.onSelectTextOverlay(txt.id)}
+                  className={`px-2 py-1 rounded-md border text-[11px] max-w-[120px] truncate shrink-0 ${
+                    selectedText?.id === txt.id
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-100'
+                      : 'border-zinc-800 bg-[#0D1015] text-zinc-300'
+                  }`}
+                >
+                  {txt.text || 'Text'}
+                </button>
+              ))}
+            </div>
+
+            {selectedText ? (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+                  <input
+                    type="text"
+                    value={selectedText.text}
+                    onChange={(e) =>
+                      props.onUpdateTextOverlay(selectedText.id, {
+                        text: e.target.value,
+                      })
+                    }
+                    placeholder="Type overlay text..."
+                    className="flex-1 min-w-[130px] rounded border border-zinc-700 bg-[#0B0D10] px-2 py-1 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
+                  />
+
+                  <select
+                    aria-label="Text font"
+                    value={selectedText.fontFamily}
+                    onChange={(e) =>
+                      props.onUpdateTextOverlay(selectedText.id, {
+                        fontFamily: e.target.value,
+                      })
+                    }
+                    className="rounded border border-zinc-700 bg-[#0B0D10] px-1.5 py-1 text-[11px] text-zinc-100"
+                  >
+                    {FONT_OPTIONS.map((f) => (
+                      <option key={f.value} value={f.value}>
+                        {f.label}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="flex items-center gap-1">
+                    {TEXT_COLORS.map((hex) => (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateTextOverlay(selectedText.id, {
+                            color: hex,
+                          })
+                        }
+                        aria-label={`Color ${hex}`}
+                        style={{backgroundColor: hex}}
+                        className={`w-5 h-5 rounded border ${
+                          selectedText.color.toUpperCase() === hex
+                            ? 'border-blue-400 ring-1 ring-blue-400'
+                            : 'border-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateTextOverlay(selectedText.id, {
+                        hasBackground: !selectedText.hasBackground,
+                      })
+                    }
+                    className={`px-2 py-1 rounded border text-[10px] font-medium ${
+                      selectedText.hasBackground
+                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                        : 'border-zinc-700 bg-[#0D1015] text-zinc-400'
+                    }`}
+                  >
+                    BG Box
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => props.onDeleteTextOverlay(selectedText.id)}
+                    aria-label="Delete text layer"
+                    className="p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300 hover:border-rose-500/40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Size</span>
+                      <span className="font-mono text-zinc-200">
+                        {selectedText.fontSize}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={16}
+                      max={96}
+                      value={selectedText.fontSize}
+                      onChange={(e) =>
+                        props.onUpdateTextOverlay(selectedText.id, {
+                          fontSize: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Rotate</span>
+                      <span className="font-mono text-zinc-200">
+                        {Math.round(selectedText.rotation ?? 0)}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      value={selectedText.rotation ?? 0}
+                      onChange={(e) =>
+                        props.onUpdateTextOverlay(selectedText.id, {
+                          rotation: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Animation</span>
+                    </div>
+                    <select
+                      aria-label="Text animation"
+                      value={selectedText.animation ?? 'none'}
+                      onChange={(e) =>
+                        props.onUpdateTextOverlay(selectedText.id, {
+                          animation: e.target.value as OverlayAnimationPreset,
+                        })
+                      }
+                      className="w-full rounded border border-zinc-700 bg-[#0B0D10] px-1.5 py-0.5 text-[10px] text-zinc-100"
+                    >
+                      {OVERLAY_ANIMATION_OPTIONS.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-zinc-500">
+                Tap &ldquo;+ Add Text&rdquo; or select any text layer to edit,
+                drag, or pinch-rotate it on the canvas.
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* ================= STICKER ================= */}
+        {activeTool === 'sticker' && (
+          <div className="space-y-2">
+            {/* Horizontal Sticker Cards + Face Glow + JIT Watermark */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {STICKER_CATALOG.map((st) => (
+                <button
+                  key={st.kind}
+                  type="button"
+                  onClick={() => props.onAddStickerOverlay(st.kind)}
+                  className="shrink-0 w-16 py-1.5 px-1 rounded-lg border border-zinc-800 bg-[#0D1015] hover:border-blue-500/60 hover:bg-zinc-800/70 flex flex-col items-center gap-0.5"
+                >
+                  <img
+                    src={st.dataUrl}
+                    alt={st.label}
+                    className="w-7 h-7 object-contain"
+                  />
+                  <span className="text-[9px] font-medium text-zinc-300 truncate w-full text-center">
+                    {st.label}
+                  </span>
+                </button>
+              ))}
+
+              <div className="shrink-0 rounded-lg border border-zinc-800 bg-[#0D1015] p-1.5 flex items-center gap-1.5">
+                <img
+                  src={JIT_LOGO_URL}
+                  alt="JIT"
+                  className="w-7 h-7 rounded bg-white p-0.5 object-contain"
+                />
+                <div className="flex flex-col gap-1">
+                  <button
+                    type="button"
+                    onClick={() => props.onAddJitLogoWatermark(watermarkCorner)}
+                    className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-[10px] font-semibold text-white whitespace-nowrap"
+                  >
+                    + JIT Watermark
+                  </button>
+                  <div className="flex items-center gap-0.5">
+                    {(
+                      ['top-left', 'top-right', 'bottom-left', 'bottom-right'] as WatermarkCorner[]
+                    ).map((corner) => (
+                      <button
+                        key={corner}
+                        type="button"
+                        onClick={() => setWatermarkCorner(corner)}
+                        className={`px-1 rounded text-[9px] uppercase ${
+                          watermarkCorner === corner
+                            ? 'bg-zinc-200 text-zinc-900 font-bold'
+                            : 'bg-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        {WATERMARK_CORNER_POSITIONS[corner].label
+                          .split(' ')
+                          .map((w) => w[0])
+                          .join('')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-3 pt-1 border-t border-zinc-800/70">
+              <div className="flex-1">
+                <div className="flex justify-between text-[10px] text-zinc-400">
+                  <span>Face Glow Beauty</span>
+                  <span className="font-mono text-zinc-200">
+                    {props.filters.faceGlow}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={props.filters.faceGlow}
+                  onChange={(e) =>
+                    props.onUpdateFilters({faceGlow: Number(e.target.value)})
+                  }
+                  className="w-full accent-pink-500"
+                />
+              </div>
+
+              {props.selectedOverlay && (
+                <>
+                  <div className="flex-1">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Opacity</span>
+                      <span className="font-mono text-zinc-200">
+                        {Math.round(props.selectedOverlay.opacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      value={props.selectedOverlay.opacity}
+                      onChange={(e) =>
+                        props.onUpdateOverlay(props.selectedOverlay!.id, {
+                          opacity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
+                  </div>
+                  <div className="flex-1">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Rotate</span>
+                      <span className="font-mono text-zinc-200">
+                        {Math.round(props.selectedOverlay.rotation ?? 0)}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      value={props.selectedOverlay.rotation ?? 0}
+                      onChange={(e) =>
+                        props.onUpdateOverlay(props.selectedOverlay!.id, {
+                          rotation: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onDeleteOverlay(props.selectedOverlay!.id)
+                    }
+                    aria-label="Delete sticker"
+                    className="p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ================= EFFECT ================= */}
+        {activeTool === 'effect' && (
+          <div className="space-y-2">
+            {effectiveEffectTab === 'selected' && props.selectedEffect ? (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-center">
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Intensity</span>
+                    <span className="font-mono text-emerald-300">
+                      {Math.round(props.selectedEffect.intensity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={props.selectedEffect.intensity}
+                    onChange={(e) =>
+                      props.onUpdateEffectItem(props.selectedEffect!.id, {
+                        intensity: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Opacity</span>
+                    <span className="font-mono text-zinc-200">
+                      {Math.round(props.selectedEffect.opacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={props.selectedEffect.opacity}
+                    onChange={(e) =>
+                      props.onUpdateEffectItem(props.selectedEffect!.id, {
+                        opacity: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-blue-500"
+                  />
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Duration</span>
+                    <span className="font-mono text-zinc-200">
+                      {(
+                        props.selectedEffect.endTime -
+                        props.selectedEffect.startTime
+                      ).toFixed(1)}
+                      s
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={20}
+                    step={0.5}
+                    value={
+                      props.selectedEffect.endTime -
+                      props.selectedEffect.startTime
+                    }
+                    onChange={(e) =>
+                      props.onUpdateEffectItem(props.selectedEffect!.id, {
+                        endTime:
+                          props.selectedEffect!.startTime +
+                          Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-blue-500"
+                  />
+                </div>
+
+                {(props.selectedEffect.type === 'zoom-in' ||
+                  props.selectedEffect.type === 'zoom-out') && (
+                  <div>
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Target Zoom</span>
+                      <span className="font-mono text-cyan-300">
+                        {props.selectedEffect.targetZoom ?? 165}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={110}
+                      max={300}
+                      step={5}
+                      value={props.selectedEffect.targetZoom ?? 165}
+                      onChange={(e) =>
+                        props.onUpdateEffectItem(props.selectedEffect!.id, {
+                          targetZoom: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-cyan-500"
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onDeleteEffectItem(props.selectedEffect!.id)
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-rose-500/40 bg-rose-500/15 text-rose-200 text-[11px] font-medium"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove FX</span>
+                  </button>
+                </div>
+              </div>
+            ) : effectiveEffectTab === 'fx34' ? (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <div className="relative w-32 shrink-0">
+                    <Search
+                      className="w-3 h-3 text-zinc-500 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={fxSearch}
+                      onChange={(e) => setFxSearch(e.target.value)}
+                      placeholder="Search FX..."
+                      className="w-full rounded border border-zinc-700/80 bg-[#0B0D10] pl-6 pr-2 py-0.5 text-[10px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  {FX34_SUBGROUP_LABELS.map((sg) => (
+                    <button
+                      key={sg.id}
+                      type="button"
+                      onClick={() => setFxSubgroup(sg.id)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                        fxSubgroup === sg.id
+                          ? 'bg-emerald-600/30 border border-emerald-500/50 text-emerald-200'
+                          : 'bg-zinc-800/70 text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {sg.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Horizontal Visual Effect Cards */}
+                <div className="flex items-stretch gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                  {filteredFx34.map((fx) => (
+                    <div key={fx.type} className="w-32 shrink-0">
+                      <EffectPreviewCard
+                        effect={fx}
+                        isSelected={props.selectedEffect?.type === fx.type}
+                        onAdd={props.onAddTimelineEffect}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : effectiveEffectTab === 'weather' ? (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                {weatherEffects.map((w) => {
+                  const Icon =
+                    w.type === 'rain'
+                      ? CloudRain
+                      : w.type === 'snow'
+                        ? CloudSnow
+                        : Wind;
+                  return (
+                    <button
+                      key={w.type}
+                      type="button"
+                      onClick={() => props.onAddTimelineEffect(w.type)}
+                      className="shrink-0 w-36 rounded-lg border border-zinc-800 bg-[#0D1015] hover:border-violet-400 p-2.5 text-left flex items-center gap-2"
+                    >
+                      <Icon className="w-5 h-5 text-violet-400 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-zinc-100 truncate">
+                          {w.name}
+                        </p>
+                        <p className="text-[10px] text-zinc-400 truncate">
+                          {w.medHint}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                {[...motionEffects, ...studioEffects].map((ef) => (
+                  <button
+                    key={ef.type}
+                    type="button"
+                    onClick={() => props.onAddTimelineEffect(ef.type)}
+                    className="shrink-0 w-36 rounded-lg border border-zinc-800 bg-[#0D1015] hover:border-cyan-400 p-2 text-left"
+                  >
+                    <p className="text-xs font-semibold text-zinc-100 truncate">
+                      {ef.icon} {ef.name}
+                    </p>
+                    <p className="text-[10px] text-zinc-400 truncate mt-0.5">
+                      {ef.medHint}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ================= FILTER ================= */}
+        {activeTool === 'filter' && (
+          <div className="space-y-2">
+            {/* Horizontal Visual Filter Cards */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {FILTER_PRESETS.map((preset) => {
+                const active = props.filters.preset === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => props.onApplyFilterPreset(preset.id)}
+                    className={`shrink-0 w-20 rounded-lg border overflow-hidden text-center transition-colors ${
+                      active
+                        ? 'border-blue-400 ring-1 ring-blue-400/70'
+                        : 'border-zinc-800 hover:border-zinc-600'
+                    }`}
+                  >
+                    <div
+                      className={`h-8 w-full bg-gradient-to-br ${preset.swatch}`}
+                    />
+                    <span className="block px-1 py-1 text-[10px] font-medium text-zinc-200 bg-[#0D1015] truncate">
+                      {preset.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Fine-Tuning Sliders */}
+            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pt-1 border-t border-zinc-800/70">
+              {(
+                [
+                  {key: 'brightness', label: 'Bright', min: 50, max: 160},
+                  {key: 'contrast', label: 'Contrast', min: 50, max: 180},
+                  {key: 'saturation', label: 'Sat', min: 0, max: 200},
+                  {key: 'vignette', label: 'Vignette', min: 0, max: 100},
+                  {key: 'sharpen', label: 'Sharp', min: 0, max: 100},
+                ] as const
+              ).map((slider) => (
+                <div key={slider.key} className="w-28 shrink-0">
+                  <div className="flex justify-between text-[9px] text-zinc-400">
+                    <span>{slider.label}</span>
+                    <span className="font-mono text-zinc-200">
+                      {props.filters[slider.key]}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={slider.min}
+                    max={slider.max}
+                    value={props.filters[slider.key]}
+                    onChange={(e) =>
+                      props.onUpdateFilters({
+                        [slider.key]: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-blue-500"
+                  />
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={props.onResetFilters}
+                className="px-2.5 py-1 rounded border border-zinc-700 bg-[#0D1015] text-[10px] font-medium text-zinc-300 hover:text-white shrink-0"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ================= SPEED (0.25x - 4x + Reverse) ================= */}
+        {activeTool === 'speed' && (
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+              <div className="flex-1 min-w-[180px]">
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-zinc-300 font-medium">
+                    Playback Speed
+                  </span>
+                  <span className="font-mono font-semibold text-blue-300">
+                    {props.audioSettings.playbackSpeed.toFixed(2)}x
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0.25}
+                  max={4}
+                  step={0.05}
+                  value={props.audioSettings.playbackSpeed}
+                  onChange={(e) =>
+                    props.onUpdateAudioSettings({
+                      playbackSpeed: Number(e.target.value),
+                    })
+                  }
+                  aria-label="Playback speed 0.25x to 4x"
+                  className="w-full accent-blue-500"
+                />
+              </div>
+
+              <button
+                type="button"
+                disabled={!activeVideoClip || activeVideoClip.kind === 'freeze'}
+                onClick={() => props.onToggleReverseClip(activeVideoClip?.id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-md border text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                  activeVideoClip?.reversed
+                    ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                    : activeVideoClip && activeVideoClip.kind !== 'freeze'
+                      ? 'border-zinc-700 bg-[#0D1015] hover:bg-zinc-800 text-zinc-200'
+                      : 'border-zinc-800 bg-zinc-900/50 text-zinc-600 cursor-not-allowed'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>
+                  {activeVideoClip?.reversed ? 'Reversed ON' : 'Reverse Clip'}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {SPEED_PRESETS.map((spd) => {
+                const active =
+                  Math.abs(props.audioSettings.playbackSpeed - spd) < 0.03;
+                return (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateAudioSettings({playbackSpeed: spd})
+                    }
+                    className={`px-2.5 py-1 rounded border font-mono text-[11px] font-medium shrink-0 ${
+                      active
+                        ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                        : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-700'
+                    }`}
+                  >
+                    {spd}x
+                  </button>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const existing = props.effectItems.find(
+                    (e) => e.type === 'speed-ramp'
+                  );
+                  if (existing) {
+                    props.onUpdateEffectItem(existing.id, {
+                      speedRampMode: 'slow-mo' as SpeedRampMode,
+                    });
+                  } else {
+                    props.onAddTimelineEffect('speed-ramp');
+                  }
+                }}
+                className="px-2.5 py-1 rounded border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 text-[11px] font-medium whitespace-nowrap shrink-0"
+              >
+                + Speed Ramp
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ================= PIP / MEDIA / BG CUT / AI ================= */}
+        {activeTool === 'pip' && (
+          <div className="space-y-2">
+            {pipSection === 'media' && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                  <button
+                    type="button"
+                    onClick={props.onTriggerMediaUpload}
+                    className="shrink-0 h-14 px-3 rounded-lg border border-dashed border-zinc-600 bg-[#0D1015] hover:border-blue-400 text-zinc-200 flex items-center gap-1.5 text-[11px] font-medium"
+                  >
+                    <Upload className="w-4 h-4 text-blue-400" />
+                    <span>Import Media</span>
+                  </button>
+
+                  {props.mediaAssets.map((asset) => {
+                    const isVideo = asset.kind === 'video';
+                    return (
+                      <div
+                        key={asset.id}
+                        className="shrink-0 rounded-lg border border-zinc-800 bg-[#0D1015] p-1.5 flex items-center gap-2"
+                      >
+                        <div className="w-11 h-11 rounded overflow-hidden bg-black flex items-center justify-center shrink-0">
+                          {asset.thumbnailUrl ? (
+                            <img
+                              src={asset.thumbnailUrl}
+                              alt={asset.name}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : isVideo ? (
+                            <Film className="w-4 h-4 text-zinc-500" />
+                          ) : (
+                            <ImageIcon className="w-4 h-4 text-zinc-500" />
+                          )}
+                        </div>
+                        <div className="min-w-0 max-w-[115px] space-y-1">
+                          <p className="text-[10px] font-medium text-zinc-200 truncate">
+                            {asset.name}
+                          </p>
+                          <div className="flex items-center gap-1">
+                            {isVideo && (
+                              <button
+                                type="button"
+                                onClick={() => props.onAddVideoToTimeline(asset)}
+                                className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-blue-600 text-[9px] font-medium text-zinc-200"
+                              >
+                                +Main
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => props.onAddOverlayToTimeline(asset)}
+                              className="px-1.5 py-0.5 rounded bg-sky-600/30 hover:bg-sky-600 text-[9px] font-medium text-sky-100"
+                            >
+                              +PIP
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => props.onRemoveMediaAsset(asset.id)}
+                              aria-label={`Remove ${asset.name}`}
+                              className="p-0.5 text-zinc-500 hover:text-rose-400"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {props.selectedOverlay && (
+                  <div className="flex items-center gap-3 pt-1 border-t border-zinc-800/70">
+                    <span className="text-[10px] text-sky-300 font-medium truncate max-w-[100px]">
+                      {props.selectedOverlay.name}
+                    </span>
+                    <div className="flex-1">
+                      <div className="flex justify-between text-[9px] text-zinc-400">
+                        <span>Size</span>
+                        <span className="font-mono">
+                          {Math.round(props.selectedOverlay.width * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.08}
+                        max={1}
+                        step={0.02}
+                        value={props.selectedOverlay.width}
+                        onChange={(e) =>
+                          props.onUpdateOverlay(props.selectedOverlay!.id, {
+                            width: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-sky-500"
+                      />
+                    </div>
+                    <div className="flex-1">
+                      <div className="flex justify-between text-[9px] text-zinc-400">
+                        <span>Opacity</span>
+                        <span className="font-mono">
+                          {Math.round(props.selectedOverlay.opacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={props.selectedOverlay.opacity}
+                        onChange={(e) =>
+                          props.onUpdateOverlay(props.selectedOverlay!.id, {
+                            opacity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-sky-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        props.onChangeBgTargetKey(props.selectedOverlay!.id);
+                        setPipSection('bg');
+                      }}
+                      className="px-2 py-1 rounded border border-zinc-700 text-[10px] text-zinc-200 hover:border-blue-400 shrink-0"
+                    >
+                      <Eraser className="w-3 h-3 inline mr-1" />
+                      BG Cut
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {pipSection === 'bg' && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  <select
+                    aria-label="BG Cut target"
+                    value={props.bgTargetKey}
+                    onChange={(e) => props.onChangeBgTargetKey(e.target.value)}
+                    className="rounded border border-zinc-700 bg-[#0D1015] px-2 py-1 text-[10px] text-zinc-200 shrink-0"
+                  >
+                    <option value="main">Main Video</option>
+                    {props.overlayLayers
+                      .filter((l) => l.kind !== 'sticker')
+                      .map((l) => (
+                        <option key={l.id} value={l.id}>
+                          PIP: {l.name}
+                        </option>
+                      ))}
+                  </select>
+
+                  {(
+                    [
+                      {id: 'none', label: 'Off'},
+                      {id: 'ai-person', label: 'AI Person Cut'},
+                      {id: 'chroma-key', label: 'Chroma Key'},
+                    ] as Array<{id: BackgroundRemovalMode; label: string}>
+                  ).map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => updateTargetBgRemoval({mode: m.id})}
+                      className={`px-2.5 py-1 rounded border text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                        activeBgConfig.mode === m.id
+                          ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                          : 'border-zinc-800 bg-[#0D1015] text-zinc-300'
+                      }`}
+                    >
+                      {m.label}
+                    </button>
+                  ))}
+
+                  {activeBgConfig.mode !== 'none' && (
+                    <>
+                      {(
+                        [
+                          {id: 'transparent', label: 'Transparent'},
+                          {id: 'blur', label: 'Blur BG'},
+                          {id: 'solid', label: 'Solid Color'},
+                        ] as Array<{
+                          id: BackgroundReplacementType;
+                          label: string;
+                        }>
+                      ).map((rep) => (
+                        <button
+                          key={rep.id}
+                          type="button"
+                          onClick={() =>
+                            updateTargetBgRemoval({replacementType: rep.id})
+                          }
+                          className={`px-2 py-1 rounded border text-[10px] whitespace-nowrap shrink-0 ${
+                            activeBgConfig.replacementType === rep.id
+                              ? 'border-emerald-500 bg-emerald-500/20 text-emerald-200'
+                              : 'border-zinc-800 bg-[#0D1015] text-zinc-300'
+                          }`}
+                        >
+                          {rep.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => bgFileInputRef.current?.click()}
+                        className="px-2 py-1 rounded border border-zinc-700 bg-[#0D1015] text-[10px] text-zinc-200 whitespace-nowrap shrink-0"
+                      >
+                        Upload BG
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {activeBgConfig.mode === 'chroma-key' && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                    {CHROMA_SWATCHES.map((sw) => (
+                      <button
+                        key={sw.hex}
+                        type="button"
+                        onClick={() =>
+                          updateTargetBgRemoval({keyColor: sw.hex})
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-700 bg-[#0D1015] text-[10px] text-zinc-200 shrink-0"
+                      >
+                        <span
+                          className="w-3 h-3 rounded-sm"
+                          style={{backgroundColor: sw.hex}}
+                        />
+                        {sw.label}
+                      </button>
+                    ))}
+                    <div className="w-28 shrink-0">
+                      <span className="text-[9px] text-zinc-400">
+                        Tolerance ({Math.round(activeBgConfig.similarity * 100)}
+                        %)
+                      </span>
+                      <input
+                        type="range"
+                        min={0.05}
+                        max={0.6}
+                        step={0.01}
+                        value={activeBgConfig.similarity}
+                        onChange={(e) =>
+                          updateTargetBgRemoval({
+                            similarity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-emerald-500"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {pipSection === 'ai' && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={aiTopic}
+                    onChange={(e) => setAiTopic(e.target.value)}
+                    placeholder="Video topic / context..."
+                    className="flex-1 rounded border border-zinc-700 bg-[#0B0D10] px-2 py-1 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
+                  />
+                  <select
+                    value={aiTone}
+                    onChange={(e) => setAiTone(e.target.value)}
+                    aria-label="AI tone"
+                    className="rounded border border-zinc-700 bg-[#0B0D10] px-2 py-1 text-[11px] text-zinc-100"
+                  >
+                    <option value="Engaging">Engaging</option>
+                    <option value="Educational">Educational</option>
+                    <option value="Cinematic">Cinematic</option>
+                    <option value="Fast-Paced">Shorts</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={aiLoading}
+                    onClick={() => {
+                      void handleGenerateAI();
+                    }}
+                    className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-[11px] font-semibold text-white inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{aiLoading ? 'Working...' : 'Generate'}</span>
+                  </button>
+                </div>
+
+                {aiError && (
+                  <p className="text-[10px] text-rose-400">{aiError}</p>
+                )}
+
+                {aiResult && (
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                    {aiResult.titles[0] && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy('title-0', aiResult.titles[0])
+                        }
+                        className="shrink-0 px-2 py-1 rounded border border-zinc-800 bg-[#0D1015] text-[10px] text-zinc-200 inline-flex items-center gap-1"
+                      >
+                        <Copy className="w-3 h-3" />
+                        <span className="max-w-[160px] truncate">
+                          {copiedKey === 'title-0'
+                            ? 'Copied Title'
+                            : aiResult.titles[0]}
+                        </span>
+                      </button>
+                    )}
+
+                    {aiResult.captions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onAddAllAICaptions(aiResult.captions);
+                          setAddedCaptionKeys(
+                            new Set(aiResult.captions.map((_, i) => i))
+                          );
+                        }}
+                        className="shrink-0 px-2.5 py-1 rounded bg-emerald-600/25 border border-emerald-500/40 text-[10px] font-medium text-emerald-200"
+                      >
+                        {addedCaptionKeys.size === aiResult.captions.length
+                          ? 'Captions Added'
+                          : `+ Add ${aiResult.captions.length} Captions`}
+                      </button>
+                    )}
+
+                    {aiResult.hashtags.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy('tags', aiResult.hashtags.join(' '))
+                        }
+                        className="shrink-0 px-2 py-1 rounded border border-zinc-800 bg-[#0D1015] text-[10px] text-blue-300"
+                      >
+                        {copiedKey === 'tags'
+                          ? 'Copied Tags'
+                          : 'Copy Hashtags'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

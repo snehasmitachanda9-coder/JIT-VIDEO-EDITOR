@@ -12,6 +12,16 @@ export type FilterPreset =
   | 'warm-sunset'
   | 'glitch';
 
+export type BottomToolId =
+  | 'trim'
+  | 'music'
+  | 'text'
+  | 'sticker'
+  | 'effect'
+  | 'filter'
+  | 'speed'
+  | 'pip';
+
 export type RightPanelTab =
   | 'effects'
   | 'motion'
@@ -271,6 +281,7 @@ export interface TimelineVideoClip {
   trimStart: number;
   trimEnd: number;
   transitionIn: ClipTransition;
+  reversed?: boolean;
 }
 
 export interface OverlayLayerItem {
@@ -289,6 +300,7 @@ export interface OverlayLayerItem {
   y: number; // Normalized 0..1 center Y on canvas
   width: number; // Normalized 0..1 fraction of canvas width
   aspectRatio: number; // Natural width / height
+  rotation?: number; // Degrees (-180..180)
   opacity: number; // 0..1
   animation?: OverlayAnimationPreset;
   anchorPreset?: FaceAnchorPreset;
@@ -321,6 +333,7 @@ export interface TextOverlayItem {
   color: string;
   backgroundColor: string;
   hasBackground: boolean;
+  rotation?: number; // Degrees (-180..180)
   startTime: number;
   endTime: number;
   animation?: OverlayAnimationPreset;
@@ -382,7 +395,7 @@ export interface AudioSettings {
   videoMuted: boolean;
   musicVolume: number; // 0..1
   musicMuted: boolean;
-  playbackSpeed: number; // 0.5..2.0
+  playbackSpeed: number; // 0.25..4.0
   effects: AudioEffectsConfig;
 }
 

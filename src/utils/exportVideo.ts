@@ -409,7 +409,7 @@ export async function exportEditedVideo(
       const effectiveRate = Math.max(
         0.25,
         Math.min(
-          3,
+          4,
           audioSettings.playbackSpeed *
             getSpeedRampMultiplierAtTime(effectItems, currentTimelineTime)
         )
@@ -427,18 +427,19 @@ export async function exportEditedVideo(
             audioSettings.playbackSpeed,
             effectItems
           );
+          const mustFrameStep = hasAiSegmentation || Boolean(seg.clip.reversed);
 
           if (activeMainClipUrl !== seg.clip.url) {
             activeMainClipUrl = seg.clip.url;
             mainVideoEl.src = seg.clip.url;
             await waitForMediaReady(mainVideoEl);
-            mainVideoEl.playbackRate = effectiveRate;
+            mainVideoEl.playbackRate = Math.min(4, effectiveRate);
             await seekMedia(mainVideoEl, expectedSrcTime);
-            if (!hasAiSegmentation) {
+            if (!mustFrameStep) {
               void mainVideoEl.play().catch(() => {});
             }
-          } else if (hasAiSegmentation) {
-            mainVideoEl.playbackRate = effectiveRate;
+          } else if (mustFrameStep) {
+            if (!mainVideoEl.paused) mainVideoEl.pause();
             await seekMedia(mainVideoEl, expectedSrcTime);
           } else {
             if (Math.abs(mainVideoEl.playbackRate - effectiveRate) > 0.02) {
@@ -470,18 +471,20 @@ export async function exportEditedVideo(
             audioSettings.playbackSpeed,
             effectItems
           );
+          const mustOutStep =
+            hasAiSegmentation || Boolean(outSeg.clip.reversed);
 
           if (activeOutgoingUrl !== outSeg.clip.url) {
             activeOutgoingUrl = outSeg.clip.url;
             outgoingVideoEl.src = outSeg.clip.url;
             await waitForMediaReady(outgoingVideoEl);
-            outgoingVideoEl.playbackRate = effectiveRate;
+            outgoingVideoEl.playbackRate = Math.min(4, effectiveRate);
             await seekMedia(outgoingVideoEl, expectedOutTime);
-            if (!hasAiSegmentation) {
+            if (!mustOutStep) {
               void outgoingVideoEl.play().catch(() => {});
             }
-          } else if (hasAiSegmentation) {
-            outgoingVideoEl.playbackRate = effectiveRate;
+          } else if (mustOutStep) {
+            if (!outgoingVideoEl.paused) outgoingVideoEl.pause();
             await seekMedia(outgoingVideoEl, expectedOutTime);
           } else {
             if (Math.abs(outgoingVideoEl.playbackRate - effectiveRate) > 0.02) {
