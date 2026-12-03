@@ -74,13 +74,30 @@ import {
   extractVideoMetadata,
 } from './utils/videoThumbnail';
 
-const SUPPORTED_VIDEO_EXT = ['.mp4', '.webm'];
-const SUPPORTED_VIDEO_MIME = new Set(['video/mp4', 'video/webm']);
-const SUPPORTED_IMAGE_EXT = ['.png', '.jpg', '.jpeg', '.webp'];
+const SUPPORTED_VIDEO_EXT = ['.mp4', '.webm', '.mov', '.m4v', '.ogg'];
+const SUPPORTED_VIDEO_MIME = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+  'video/ogg',
+]);
+const SUPPORTED_IMAGE_EXT = [
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.avif',
+  '.bmp',
+];
 const SUPPORTED_IMAGE_MIME = new Set([
   'image/png',
   'image/jpeg',
   'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp',
 ]);
 const SUPPORTED_AUDIO_EXT = ['.mp3', '.wav'];
 const SUPPORTED_AUDIO_MIME = new Set([
@@ -92,13 +109,15 @@ const SUPPORTED_AUDIO_MIME = new Set([
 ]);
 
 function isSupportedVideo(file: File): boolean {
-  if (SUPPORTED_VIDEO_MIME.has(file.type.toLowerCase())) return true;
+  const mime = file.type.toLowerCase();
+  if (mime.startsWith('video/') || SUPPORTED_VIDEO_MIME.has(mime)) return true;
   const lower = file.name.toLowerCase();
   return SUPPORTED_VIDEO_EXT.some((ext) => lower.endsWith(ext));
 }
 
 function isSupportedImage(file: File): boolean {
-  if (SUPPORTED_IMAGE_MIME.has(file.type.toLowerCase())) return true;
+  const mime = file.type.toLowerCase();
+  if (mime.startsWith('image/') || SUPPORTED_IMAGE_MIME.has(mime)) return true;
   const lower = file.name.toLowerCase();
   return SUPPORTED_IMAGE_EXT.some((ext) => lower.endsWith(ext));
 }
@@ -112,6 +131,12 @@ function isSupportedAudio(file: File): boolean {
 function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
+
+type PendingInsertTarget =
+  | {mode: 'end'}
+  | {mode: 'library'}
+  | {mode: 'at-index'; index: number}
+  | {mode: 'playhead'; time: number};
 
 const DEFAULT_FILTERS: VideoFilters = {
   brightness: 100,
@@ -270,6 +295,7 @@ export default function App() {
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingInsertTargetRef = useRef<PendingInsertTarget>({mode: 'end'});
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const captureRawFrameRef = useRef<(() => string | null) | null>(null);
   const ensureAudioReadyRef = useRef<(() => void) | null>(null);
@@ -925,41 +951,110 @@ export default function App() {
     [videoClips, audioSettings.playbackSpeed, effectItems]
   );
 
+  // Keep the active video/photo clip under the red playhead automatically selected
+  // whenever playback/scrubbing moves or clips are split/inserted/deleted.
+  const prevAutoSyncTimeRef = useRef<number | null>(null);
+  const prevAutoSyncSegmentsRef = useRef(videoSegments);
+
+  useEffect(() => {
+    if (videoSegments.length === 0) {
+      prevAutoSyncTimeRef.current = currentTime;
+      prevAutoSyncSegmentsRef.current = videoSegments;
+      return;
+    }
+
+    const activeSeg =
+      resolveVideoStateAtTime(videoSegments, currentTime).primary ??
+      videoSegments[videoSegments.length - 1];
+    if (!activeSeg) return;
+
+    const timeChanged = prevAutoSyncTimeRef.current !== currentTime;
+    const segmentsChanged = prevAutoSyncSegmentsRef.current !== videoSegments;
+    prevAutoSyncTimeRef.current = currentTime;
+    prevAutoSyncSegmentsRef.current = videoSegments;
+
+    const selectedStillExists =
+      selectedItem?.track === 'video' &&
+      videoSegments.some((s) => s.clip.id === selectedItem.id);
+
+    if (
+      selectedItem === null ||
+      (selectedItem.track === 'video' &&
+        (!selectedStillExists || timeChanged || segmentsChanged))
+    ) {
+      if (
+        selectedItem?.track !== 'video' ||
+        selectedItem.id !== activeSeg.clip.id
+      ) {
+        setSelectedItem({track: 'video', id: activeSeg.clip.id});
+      }
+    }
+  }, [currentTime, videoSegments, selectedItem]);
+
+  const activeVideoClip = useMemo(() => {
+    if (selectedVideoClipId) {
+      const explicit = videoClips.find((c) => c.id === selectedVideoClipId);
+      if (explicit) return explicit;
+    }
+    const seg = resolveVideoStateAtTime(videoSegments, currentTime).primary;
+    return seg?.clip ?? videoClips[0] ?? null;
+  }, [selectedVideoClipId, videoClips, videoSegments, currentTime]);
+
+  const effectiveFilters = useMemo<VideoFilters>(
+    () => activeVideoClip?.filters ?? filters,
+    [activeVideoClip, filters]
+  );
+
+  const effectiveMotionTransform = useMemo<MotionTransform>(
+    () =>
+      activeVideoClip
+        ? {
+            ...motionTransform,
+            rotate: activeVideoClip.rotate ?? motionTransform.rotate,
+            flipH: activeVideoClip.flipH ?? motionTransform.flipH,
+            flipV: activeVideoClip.flipV ?? motionTransform.flipV,
+          }
+        : motionTransform,
+    [activeVideoClip, motionTransform]
+  );
+
   const canFreeze = useMemo(() => {
     const state = resolveVideoStateAtTime(videoSegments, currentTime);
     return Boolean(state.primary);
   }, [videoSegments, currentTime]);
 
   const canSplit = useMemo(() => {
-    if (!selectedItem) return false;
-    if (selectedItem.track === 'video') {
-      const seg = videoSegments.find((s) => s.clip.id === selectedItem.id);
+    if (!selectedItem || selectedItem.track === 'video') {
+      const seg =
+        (selectedItem?.track === 'video'
+          ? videoSegments.find((s) => s.clip.id === selectedItem.id)
+          : null) ?? resolveVideoStateAtTime(videoSegments, currentTime).primary;
       if (!seg) return false;
       return (
-        currentTime > seg.timelineStart + 0.15 &&
-        currentTime < seg.timelineEnd - 0.15
+        currentTime > seg.timelineStart + 0.05 &&
+        currentTime < seg.timelineEnd - 0.05
       );
     }
     if (selectedItem.track === 'effect') {
       const ef = effectItems.find((e) => e.id === selectedItem.id);
       if (!ef) return false;
-      return currentTime > ef.startTime + 0.15 && currentTime < ef.endTime - 0.15;
+      return currentTime > ef.startTime + 0.05 && currentTime < ef.endTime - 0.05;
     }
     if (selectedItem.track === 'overlay') {
       const ov = overlayLayers.find((o) => o.id === selectedItem.id);
       if (!ov) return false;
-      return currentTime > ov.startTime + 0.15 && currentTime < ov.endTime - 0.15;
+      return currentTime > ov.startTime + 0.05 && currentTime < ov.endTime - 0.05;
     }
     if (selectedItem.track === 'audio') {
       const ac = audioClips.find((c) => c.id === selectedItem.id);
       if (!ac) return false;
       const end = ac.startTime + (ac.trimEnd - ac.trimStart);
-      return currentTime > ac.startTime + 0.15 && currentTime < end - 0.15;
+      return currentTime > ac.startTime + 0.05 && currentTime < end - 0.05;
     }
     if (selectedItem.track === 'text') {
       const txt = textOverlays.find((t) => t.id === selectedItem.id);
       if (!txt) return false;
-      return currentTime > txt.startTime + 0.15 && currentTime < txt.endTime - 0.15;
+      return currentTime > txt.startTime + 0.05 && currentTime < txt.endTime - 0.05;
     }
     return false;
   }, [
@@ -1021,9 +1116,167 @@ export default function App() {
     setCurrentTime(0);
   }, []);
 
+  const buildMainTrackClipFromAsset = useCallback(
+    (asset: MediaAsset): TimelineVideoClip => {
+      if (asset.kind === 'image') {
+        return {
+          id: makeId('imgclip'),
+          kind: 'image',
+          assetId: asset.id,
+          name: asset.name,
+          url: asset.url,
+          thumbnailUrl: asset.thumbnailUrl,
+          sourceDuration: 60,
+          trimStart: 0,
+          trimEnd: 3,
+          transitionIn: {...DEFAULT_TRANSITION},
+        };
+      }
+      return {
+        id: makeId('vclip'),
+        kind: 'video',
+        assetId: asset.id,
+        name: asset.name,
+        url: asset.url,
+        thumbnailUrl: asset.thumbnailUrl,
+        sourceDuration: asset.duration,
+        trimStart: 0,
+        trimEnd: asset.duration,
+        transitionIn: {...DEFAULT_TRANSITION},
+      };
+    },
+    []
+  );
+
+  const insertClipsIntoTimeline = useCallback(
+    (newClips: TimelineVideoClip[], target: PendingInsertTarget) => {
+      if (newClips.length === 0 || target.mode === 'library') return;
+
+      const copy = [...videoClips];
+
+      if (target.mode === 'end') {
+        copy.push(...newClips);
+      } else if (target.mode === 'at-index') {
+        const safeIdx = Math.max(0, Math.min(target.index, copy.length));
+        copy.splice(safeIdx, 0, ...newClips);
+      } else {
+        // target.mode === 'playhead'
+        const t = target.time;
+        const segments = computeVideoTimelineSegments(
+          copy,
+          audioSettings.playbackSpeed,
+          effectItems
+        );
+        if (
+          segments.length === 0 ||
+          t >= segments[segments.length - 1].timelineEnd - 0.05
+        ) {
+          copy.push(...newClips);
+        } else if (t <= 0.05) {
+          copy.splice(0, 0, ...newClips);
+        } else {
+          const seamBeforeIdx = segments.findIndex(
+            (s) => Math.abs(t - s.timelineStart) <= 0.05
+          );
+          const seamAfterIdx = segments.findIndex(
+            (s) => Math.abs(t - s.timelineEnd) <= 0.05
+          );
+
+          if (seamBeforeIdx !== -1) {
+            copy.splice(seamBeforeIdx, 0, ...newClips);
+          } else if (seamAfterIdx !== -1) {
+            copy.splice(seamAfterIdx + 1, 0, ...newClips);
+          } else {
+            const activeSeg =
+              segments.find(
+                (s) => t > s.timelineStart + 0.05 && t < s.timelineEnd - 0.05
+              ) ?? resolveVideoStateAtTime(segments, t).primary;
+            const segIdx = activeSeg
+              ? copy.findIndex((c) => c.id === activeSeg.clip.id)
+              : -1;
+
+            if (activeSeg && segIdx !== -1) {
+              const isStill =
+                activeSeg.clip.kind === 'freeze' ||
+                activeSeg.clip.kind === 'image';
+              const splitSource = isStill
+                ? activeSeg.clip.trimStart + (t - activeSeg.timelineStart)
+                : resolveSegmentSourceTime(
+                    activeSeg,
+                    t,
+                    audioSettings.playbackSpeed,
+                    effectItems
+                  );
+
+              const firstHalf: TimelineVideoClip = {
+                ...activeSeg.clip,
+                ...(activeSeg.clip.filters
+                  ? {filters: {...activeSeg.clip.filters}}
+                  : {}),
+                ...(activeSeg.clip.reversed
+                  ? {trimStart: splitSource}
+                  : {trimEnd: splitSource}),
+              };
+              const secondHalf: TimelineVideoClip = {
+                ...activeSeg.clip,
+                id: makeId(
+                  activeSeg.clip.kind === 'freeze'
+                    ? 'freeze'
+                    : activeSeg.clip.kind === 'image'
+                      ? 'imgclip'
+                      : 'vclip'
+                ),
+                ...(activeSeg.clip.filters
+                  ? {filters: {...activeSeg.clip.filters}}
+                  : {}),
+                ...(activeSeg.clip.reversed
+                  ? {trimEnd: splitSource}
+                  : {trimStart: splitSource}),
+                transitionIn: {...DEFAULT_TRANSITION},
+              };
+              copy.splice(segIdx, 1, firstHalf, ...newClips, secondHalf);
+            } else {
+              copy.push(...newClips);
+            }
+          }
+        }
+      }
+
+      if (copy.length > 0 && copy[0].transitionIn.type !== 'none') {
+        copy[0] = {...copy[0], transitionIn: {...DEFAULT_TRANSITION}};
+      }
+
+      const updatedSegments = computeVideoTimelineSegments(
+        copy,
+        audioSettings.playbackSpeed,
+        effectItems
+      );
+      const insertedSeg = updatedSegments.find(
+        (s) => s.clip.id === newClips[0].id
+      );
+
+      setIsPlaying(false);
+      setVideoClips(copy);
+      setSelectedItem({track: 'video', id: newClips[0].id});
+      if (insertedSeg) {
+        setCurrentTime(insertedSeg.timelineStart);
+      }
+    },
+    [videoClips, audioSettings.playbackSpeed, effectItems]
+  );
+
+  const triggerMediaPicker = useCallback((target: PendingInsertTarget) => {
+    pendingInsertTargetRef.current = target;
+    setIsPlaying(false);
+    fileInputRef.current?.click();
+  }, []);
+
   // Upload Videos & Images
   const handleUploadMediaFiles = useCallback(
     async (fileList: FileList | File[]) => {
+      const target = pendingInsertTargetRef.current;
+      pendingInsertTargetRef.current = {mode: 'end'};
+
       const incoming = Array.from(fileList);
       if (incoming.length === 0) return;
 
@@ -1035,7 +1288,7 @@ export default function App() {
       if (rejected > 0) {
         setUploadError(
           rejected === incoming.length
-            ? 'Unsupported format. Upload MP4/WebM videos or PNG/JPG/WebP images.'
+            ? 'Unsupported format. Upload video (MP4/WebM/MOV) or image (PNG/JPG/WebP) files.'
             : `${rejected} unsupported file(s) skipped.`
         );
       } else {
@@ -1058,7 +1311,7 @@ export default function App() {
               url: objectUrl,
               size: file.size,
               type: file.type,
-              duration: 5,
+              duration: 3,
               width: imgMeta.width,
               height: imgMeta.height,
               thumbnailUrl: imgMeta.thumbnailUrl,
@@ -1083,67 +1336,12 @@ export default function App() {
 
       setMediaAssets((prev) => [...prev, ...newAssets]);
 
-      const videoAssets = newAssets.filter((a) => a.kind === 'video');
-      const imageAssets = newAssets.filter((a) => a.kind === 'image');
-
-      if (videoAssets.length > 0) {
-        setVideoClips((prev) => {
-          if (prev.length > 0) return prev;
-          const appended: TimelineVideoClip[] = videoAssets.map((a) => ({
-            id: makeId('vclip'),
-            kind: 'video',
-            assetId: a.id,
-            name: a.name,
-            url: a.url,
-            thumbnailUrl: a.thumbnailUrl,
-            sourceDuration: a.duration,
-            trimStart: 0,
-            trimEnd: a.duration,
-            transitionIn: {...DEFAULT_TRANSITION},
-          }));
-          if (appended[0]) {
-            setSelectedItem({track: 'video', id: appended[0].id});
-          }
-          return appended;
-        });
-      } else if (
-        imageAssets.length > 0 &&
-        videoClips.length === 0 &&
-        overlayLayers.length === 0
-      ) {
-        let cursor = 0;
-        const createdOverlays: OverlayLayerItem[] = imageAssets.map((a) => {
-          const naturalAspect =
-            a.width > 0 && a.height > 0 ? a.width / a.height : 1;
-          const layer: OverlayLayerItem = {
-            id: makeId('overlay'),
-            assetId: a.id,
-            kind: 'image',
-            name: a.name,
-            url: a.url,
-            thumbnailUrl: a.thumbnailUrl,
-            sourceDuration: 0,
-            sourceTrimStart: 0,
-            startTime: cursor,
-            endTime: cursor + 5,
-            x: 0.5,
-            y: 0.5,
-            width: 0.65,
-            aspectRatio: naturalAspect,
-            opacity: 1,
-            bgRemoval: {...DEFAULT_BG_REMOVAL, replacementType: 'transparent'},
-          };
-          cursor += 5;
-          return layer;
-        });
-        setOverlayLayers(createdOverlays);
-        if (createdOverlays[0]) {
-          setSelectedItem({track: 'overlay', id: createdOverlays[0].id});
-          setBgTargetKey(createdOverlays[0].id);
-        }
+      if (target.mode !== 'library') {
+        const createdClips = newAssets.map(buildMainTrackClipFromAsset);
+        insertClipsIntoTimeline(createdClips, target);
       }
     },
-    [videoClips.length, overlayLayers.length]
+    [buildMainTrackClipFromAsset, insertClipsIntoTimeline]
   );
 
   const handleFileInputChange = useCallback(
@@ -1156,23 +1354,13 @@ export default function App() {
     [handleUploadMediaFiles]
   );
 
-  const handleAddVideoToTimeline = useCallback((asset: MediaAsset) => {
-    if (asset.kind !== 'video') return;
-    const newClip: TimelineVideoClip = {
-      id: makeId('vclip'),
-      kind: 'video',
-      assetId: asset.id,
-      name: asset.name,
-      url: asset.url,
-      thumbnailUrl: asset.thumbnailUrl,
-      sourceDuration: asset.duration,
-      trimStart: 0,
-      trimEnd: asset.duration,
-      transitionIn: {...DEFAULT_TRANSITION},
-    };
-    setVideoClips((prev) => [...prev, newClip]);
-    setSelectedItem({track: 'video', id: newClip.id});
-  }, []);
+  const handleAddVideoToTimeline = useCallback(
+    (asset: MediaAsset) => {
+      const newClip = buildMainTrackClipFromAsset(asset);
+      insertClipsIntoTimeline([newClip], {mode: 'end'});
+    },
+    [buildMainTrackClipFromAsset, insertClipsIntoTimeline]
+  );
 
   const handleAddOverlayToTimeline = useCallback(
     (asset: MediaAsset) => {
@@ -1272,8 +1460,8 @@ export default function App() {
     };
 
     const elapsedInSeg = currentTime - seg.timelineStart;
-    const isNearStart = elapsedInSeg <= 0.15;
-    const isNearEnd = seg.timelineEnd - currentTime <= 0.15;
+    const isNearStart = elapsedInSeg <= 0.1;
+    const isNearEnd = seg.timelineEnd - currentTime <= 0.1;
 
     setVideoClips((prev) => {
       const idx = prev.findIndex((c) => c.id === seg.clip.id);
@@ -1285,20 +1473,36 @@ export default function App() {
       } else if (isNearEnd) {
         copy.splice(idx + 1, 0, freezeClip);
       } else {
-        const splitSource = resolveSegmentSourceTime(
-          seg,
-          currentTime,
-          audioSettings.playbackSpeed,
-          effectItems
-        );
+        const isStill =
+          seg.clip.kind === 'freeze' || seg.clip.kind === 'image';
+        const splitSource = isStill
+          ? seg.clip.trimStart + (currentTime - seg.timelineStart)
+          : resolveSegmentSourceTime(
+              seg,
+              currentTime,
+              audioSettings.playbackSpeed,
+              effectItems
+            );
         const firstHalf: TimelineVideoClip = {
           ...seg.clip,
-          trimEnd: splitSource,
+          ...(seg.clip.filters ? {filters: {...seg.clip.filters}} : {}),
+          ...(seg.clip.reversed
+            ? {trimStart: splitSource}
+            : {trimEnd: splitSource}),
         };
         const secondHalf: TimelineVideoClip = {
           ...seg.clip,
-          id: makeId('vclip'),
-          trimStart: splitSource,
+          id: makeId(
+            seg.clip.kind === 'freeze'
+              ? 'freeze'
+              : seg.clip.kind === 'image'
+                ? 'imgclip'
+                : 'vclip'
+          ),
+          ...(seg.clip.filters ? {filters: {...seg.clip.filters}} : {}),
+          ...(seg.clip.reversed
+            ? {trimEnd: splitSource}
+            : {trimStart: splitSource}),
           transitionIn: {...DEFAULT_TRANSITION},
         };
         copy.splice(idx, 1, firstHalf, freezeClip, secondHalf);
@@ -1550,10 +1754,11 @@ export default function App() {
     (stickerKind: StickerKind) => {
       const def = getStickerDefinition(stickerKind);
       const start = Math.max(0, Number(currentTime.toFixed(2)));
+      const defaultDur = 3;
       const end =
         totalDuration > start + 0.5
-          ? Math.min(totalDuration, start + 4)
-          : start + 4;
+          ? Math.min(totalDuration, start + defaultDur)
+          : start + defaultDur;
       const newLayer: OverlayLayerItem = {
         id: makeId('sticker'),
         assetId: `sticker-${stickerKind}`,
@@ -1567,10 +1772,11 @@ export default function App() {
         startTime: start,
         endTime: Math.max(start + 0.5, end),
         x: 0.5,
-        y: 0.42,
-        width: 0.26,
+        y: 0.44,
+        width: def.defaultWidth,
         aspectRatio: def.aspectRatio,
         opacity: 1,
+        animation: def.animated ? 'pop' : 'none',
         bgRemoval: {...DEFAULT_BG_REMOVAL, replacementType: 'transparent'},
       };
       setOverlayLayers((prev) => [...prev, newLayer]);
@@ -1738,44 +1944,58 @@ export default function App() {
 
   // Timeline Split & Delete & Trim
   const handleSplitSelected = useCallback(() => {
-    if (!selectedItem) return;
-
-    if (selectedItem.track === 'video') {
+    if (!selectedItem || selectedItem.track === 'video') {
       const segments = computeVideoTimelineSegments(
         videoClips,
         audioSettings.playbackSpeed,
         effectItems
       );
-      const seg = segments.find((s) => s.clip.id === selectedItem.id);
+      const seg =
+        (selectedItem?.track === 'video'
+          ? segments.find((s) => s.clip.id === selectedItem.id)
+          : null) ?? resolveVideoStateAtTime(segments, currentTime).primary;
       if (!seg) return;
       if (
-        currentTime <= seg.timelineStart + 0.15 ||
-        currentTime >= seg.timelineEnd - 0.15
+        currentTime <= seg.timelineStart + 0.05 ||
+        currentTime >= seg.timelineEnd - 0.05
       ) {
         return;
       }
 
-      const splitSourceTime =
-        seg.clip.kind === 'freeze'
-          ? seg.clip.trimStart + (currentTime - seg.timelineStart)
-          : resolveSegmentSourceTime(
-              seg,
-              currentTime,
-              audioSettings.playbackSpeed,
-              effectItems
-            );
+      const isStill = seg.clip.kind === 'freeze' || seg.clip.kind === 'image';
+      const splitSourceTime = isStill
+        ? seg.clip.trimStart + (currentTime - seg.timelineStart)
+        : resolveSegmentSourceTime(
+            seg,
+            currentTime,
+            audioSettings.playbackSpeed,
+            effectItems
+          );
 
       const firstHalf: TimelineVideoClip = {
         ...seg.clip,
-        trimEnd: splitSourceTime,
+        ...(seg.clip.filters ? {filters: {...seg.clip.filters}} : {}),
+        ...(seg.clip.reversed
+          ? {trimStart: splitSourceTime}
+          : {trimEnd: splitSourceTime}),
       };
       const secondHalf: TimelineVideoClip = {
         ...seg.clip,
-        id: makeId(seg.clip.kind === 'freeze' ? 'freeze' : 'vclip'),
-        trimStart: splitSourceTime,
+        id: makeId(
+          seg.clip.kind === 'freeze'
+            ? 'freeze'
+            : seg.clip.kind === 'image'
+              ? 'imgclip'
+              : 'vclip'
+        ),
+        ...(seg.clip.filters ? {filters: {...seg.clip.filters}} : {}),
+        ...(seg.clip.reversed
+          ? {trimEnd: splitSourceTime}
+          : {trimStart: splitSourceTime}),
         transitionIn: {...DEFAULT_TRANSITION},
       };
 
+      setIsPlaying(false);
       setVideoClips((prev) => {
         const idx = prev.findIndex((c) => c.id === seg.clip.id);
         if (idx === -1) return prev;
@@ -1788,8 +2008,8 @@ export default function App() {
       const ov = overlayLayers.find((o) => o.id === selectedItem.id);
       if (!ov) return;
       if (
-        currentTime <= ov.startTime + 0.15 ||
-        currentTime >= ov.endTime - 0.15
+        currentTime <= ov.startTime + 0.05 ||
+        currentTime >= ov.endTime - 0.05
       ) {
         return;
       }
@@ -1806,6 +2026,7 @@ export default function App() {
           ov.kind === 'video' ? ov.sourceTrimStart + offset : ov.sourceTrimStart,
         bgRemoval: {...ov.bgRemoval},
       };
+      setIsPlaying(false);
       setOverlayLayers((prev) => {
         const idx = prev.findIndex((o) => o.id === ov.id);
         if (idx === -1) return prev;
@@ -1819,8 +2040,8 @@ export default function App() {
       if (!clip) return;
       const clipEnd = clip.startTime + (clip.trimEnd - clip.trimStart);
       if (
-        currentTime <= clip.startTime + 0.15 ||
-        currentTime >= clipEnd - 0.15
+        currentTime <= clip.startTime + 0.05 ||
+        currentTime >= clipEnd - 0.05
       ) {
         return;
       }
@@ -1838,6 +2059,7 @@ export default function App() {
         trimStart: splitSource,
       };
 
+      setIsPlaying(false);
       setAudioClips((prev) => {
         const idx = prev.findIndex((c) => c.id === clip.id);
         if (idx === -1) return prev;
@@ -1850,8 +2072,8 @@ export default function App() {
       const txt = textOverlays.find((t) => t.id === selectedItem.id);
       if (!txt) return;
       if (
-        currentTime <= txt.startTime + 0.15 ||
-        currentTime >= txt.endTime - 0.15
+        currentTime <= txt.startTime + 0.05 ||
+        currentTime >= txt.endTime - 0.05
       ) {
         return;
       }
@@ -1866,6 +2088,7 @@ export default function App() {
         startTime: currentTime,
       };
 
+      setIsPlaying(false);
       setTextOverlays((prev) => {
         const idx = prev.findIndex((t) => t.id === txt.id);
         if (idx === -1) return prev;
@@ -1878,8 +2101,8 @@ export default function App() {
       const ef = effectItems.find((e) => e.id === selectedItem.id);
       if (!ef) return;
       if (
-        currentTime <= ef.startTime + 0.15 ||
-        currentTime >= ef.endTime - 0.15
+        currentTime <= ef.startTime + 0.05 ||
+        currentTime >= ef.endTime - 0.05
       ) {
         return;
       }
@@ -1892,6 +2115,7 @@ export default function App() {
         id: makeId('effect'),
         startTime: currentTime,
       };
+      setIsPlaying(false);
       setEffectItems((prev) => {
         const idx = prev.findIndex((e) => e.id === ef.id);
         if (idx === -1) return prev;
@@ -1914,6 +2138,7 @@ export default function App() {
 
   const handleDeleteSelected = useCallback(() => {
     if (!selectedItem) return;
+    setIsPlaying(false);
     if (selectedItem.track === 'video') {
       setVideoClips((prev) => {
         const filtered = prev.filter((c) => c.id !== selectedItem.id);
@@ -1960,34 +2185,120 @@ export default function App() {
     []
   );
 
-  // Filters & Motion
-  const handleUpdateFilters = useCallback((patch: Partial<VideoFilters>) => {
-    setFilters((prev) => ({...prev, ...patch}));
-  }, []);
+  // Per-Clip Filters & Rotation/Flip (falling back to global state when no main clips exist)
+  const handleUpdateFilters = useCallback(
+    (patch: Partial<VideoFilters>) => {
+      if (activeVideoClip) {
+        const targetId = activeVideoClip.id;
+        setVideoClips((prev) =>
+          prev.map((c) =>
+            c.id === targetId
+              ? {...c, filters: {...(c.filters ?? filters), ...patch}}
+              : c
+          )
+        );
+        return;
+      }
+      setFilters((prev) => ({...prev, ...patch}));
+    },
+    [activeVideoClip, filters]
+  );
 
-  const handleApplyFilterPreset = useCallback((preset: FilterPreset) => {
-    const presetValues = FILTER_PRESET_VALUES[preset];
-    setFilters((prev) => ({
-      preset,
-      ...presetValues,
-      faceGlow: prev.faceGlow,
-    }));
-  }, []);
+  const handleApplyFilterPreset = useCallback(
+    (preset: FilterPreset) => {
+      const presetValues = FILTER_PRESET_VALUES[preset];
+      if (activeVideoClip) {
+        const targetId = activeVideoClip.id;
+        setVideoClips((prev) =>
+          prev.map((c) => {
+            if (c.id !== targetId) return c;
+            const prevFilters = c.filters ?? filters;
+            return {
+              ...c,
+              filters: {
+                preset,
+                ...presetValues,
+                faceGlow: prevFilters.faceGlow,
+              },
+            };
+          })
+        );
+        return;
+      }
+      setFilters((prev) => ({
+        preset,
+        ...presetValues,
+        faceGlow: prev.faceGlow,
+      }));
+    },
+    [activeVideoClip, filters]
+  );
 
   const handleResetFilters = useCallback(() => {
+    if (activeVideoClip) {
+      const targetId = activeVideoClip.id;
+      setVideoClips((prev) =>
+        prev.map((c) =>
+          c.id === targetId ? {...c, filters: {...DEFAULT_FILTERS}} : c
+        )
+      );
+      return;
+    }
     setFilters(DEFAULT_FILTERS);
-  }, []);
+  }, [activeVideoClip]);
 
   const handleUpdateMotionTransform = useCallback(
     (patch: Partial<MotionTransform>) => {
-      setMotionTransform((prev) => ({...prev, ...patch}));
+      const hasPerClipKeys =
+        patch.rotate !== undefined ||
+        patch.flipH !== undefined ||
+        patch.flipV !== undefined;
+
+      if (activeVideoClip && hasPerClipKeys) {
+        const targetId = activeVideoClip.id;
+        setVideoClips((prev) =>
+          prev.map((c) =>
+            c.id === targetId
+              ? {
+                  ...c,
+                  ...(patch.rotate !== undefined ? {rotate: patch.rotate} : {}),
+                  ...(patch.flipH !== undefined ? {flipH: patch.flipH} : {}),
+                  ...(patch.flipV !== undefined ? {flipV: patch.flipV} : {}),
+                }
+              : c
+          )
+        );
+      }
+
+      const globalPatch: Partial<MotionTransform> = {};
+      if (patch.zoom !== undefined) globalPatch.zoom = patch.zoom;
+      if (patch.panX !== undefined) globalPatch.panX = patch.panX;
+      if (patch.panY !== undefined) globalPatch.panY = patch.panY;
+      if (patch.preset !== undefined) globalPatch.preset = patch.preset;
+      if (!activeVideoClip) {
+        if (patch.rotate !== undefined) globalPatch.rotate = patch.rotate;
+        if (patch.flipH !== undefined) globalPatch.flipH = patch.flipH;
+        if (patch.flipV !== undefined) globalPatch.flipV = patch.flipV;
+      }
+
+      if (Object.keys(globalPatch).length > 0) {
+        setMotionTransform((prev) => ({...prev, ...globalPatch}));
+      }
     },
-    []
+    [activeVideoClip]
   );
 
   const handleResetMotionTransform = useCallback(() => {
+    if (activeVideoClip) {
+      const targetId = activeVideoClip.id;
+      setVideoClips((prev) =>
+        prev.map((c) =>
+          c.id === targetId ? {...c, rotate: 0, flipH: false, flipV: false} : c
+        )
+      );
+    }
     setMotionTransform(DEFAULT_MOTION_TRANSFORM);
-  }, []);
+  }, [activeVideoClip]);
 
   const handleCaptureFrameDataUrl = useCallback(() => {
     const canvas = canvasRef.current;
@@ -2157,7 +2468,7 @@ export default function App() {
       onSelectTextOverlay={handleSelectTextOverlay}
       onUpdateTextOverlay={handleUpdateTextOverlay}
       onClearSelection={() => setSelectedItem(null)}
-      onOpenUpload={() => fileInputRef.current?.click()}
+      onOpenUpload={() => triggerMediaPicker({mode: 'end'})}
       canvasRef={canvasRef}
       captureRawFrameRef={captureRawFrameRef}
       ensureAudioReadyRef={ensureAudioReadyRef}
@@ -2183,11 +2494,11 @@ export default function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept="video/mp4,video/webm,image/png,image/jpeg,image/webp,.mp4,.webm,.png,.jpg,.jpeg,.webp"
+        accept="video/*,image/*,.mp4,.webm,.mov,.m4v,.png,.jpg,.jpeg,.webp,.gif"
         multiple
         onChange={handleFileInputChange}
         className="sr-only"
-        aria-label="Upload MP4, WebM, PNG, JPG, or WebP files"
+        aria-label="Upload video or photo files"
       />
 
       {uploadError && (
@@ -2270,7 +2581,10 @@ export default function App() {
                 setCurrentTime(time);
               }}
               onOpenTransitionForClip={handleOpenTransitionForClip}
-              onOpenUpload={() => fileInputRef.current?.click()}
+              onInsertAtIndex={(insertIndex) =>
+                triggerMediaPicker({mode: 'at-index', index: insertIndex})
+              }
+              onOpenUpload={() => triggerMediaPicker({mode: 'end'})}
               onTrimVideoClip={handleTrimVideoClip}
               onUpdateEffectItem={handleUpdateEffectItem}
               onUpdateOverlay={handleUpdateOverlay}
@@ -2296,6 +2610,9 @@ export default function App() {
               canSplit={canSplit}
               canFreeze={canFreeze}
               onSplitSelected={handleSplitSelected}
+              onInsertHere={() =>
+                triggerMediaPicker({mode: 'playhead', time: currentTime})
+              }
               onFreezeFrame={handleFreezeFrame}
               onDeleteSelected={handleDeleteSelected}
               videoClips={videoClips}
@@ -2305,7 +2622,7 @@ export default function App() {
               onTrimVideoClip={handleTrimVideoClip}
               onToggleReverseClip={handleToggleReverseClip}
               onUpdateClipTransition={handleUpdateClipTransition}
-              motionTransform={motionTransform}
+              motionTransform={effectiveMotionTransform}
               onUpdateMotionTransform={handleUpdateMotionTransform}
               onResetMotionTransform={handleResetMotionTransform}
               effectItems={effectItems}
@@ -2314,12 +2631,16 @@ export default function App() {
               onAddTimelineEffect={handleAddTimelineEffect}
               onUpdateEffectItem={handleUpdateEffectItem}
               onDeleteEffectItem={handleDeleteEffectItem}
-              filters={filters}
+              filters={effectiveFilters}
               onUpdateFilters={handleUpdateFilters}
               onApplyFilterPreset={handleApplyFilterPreset}
               onResetFilters={handleResetFilters}
               mediaAssets={mediaAssets}
-              onTriggerMediaUpload={() => fileInputRef.current?.click()}
+              onTriggerMediaUpload={() =>
+                triggerMediaPicker({
+                  mode: videoClips.length === 0 ? 'end' : 'library',
+                })
+              }
               onAddVideoToTimeline={handleAddVideoToTimeline}
               onAddOverlayToTimeline={handleAddOverlayToTimeline}
               onRemoveMediaAsset={handleRemoveAsset}

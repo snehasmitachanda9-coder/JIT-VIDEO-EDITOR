@@ -232,10 +232,10 @@ export async function exportEditedVideo(
   outgoingVideoEl.muted = true;
   outgoingVideoEl.playbackRate = audioSettings.playbackSpeed;
 
-  // Preload freeze frame images
+  // Preload freeze frame & photo images on main video track
   const freezeImageMap = new Map<string, HTMLImageElement>();
   for (const clip of videoClips) {
-    if (clip.kind === 'freeze') {
+    if (clip.kind === 'freeze' || clip.kind === 'image') {
       try {
         const img = await waitForImage(clip.url);
         freezeImageMap.set(clip.id, img);
@@ -417,7 +417,7 @@ export async function exportEditedVideo(
 
       let primarySource: MediaSourceElement | null = null;
       if (seg) {
-        if (seg.clip.kind === 'freeze') {
+        if (seg.clip.kind === 'freeze' || seg.clip.kind === 'image') {
           primarySource = freezeImageMap.get(seg.clip.id) ?? null;
           if (!mainVideoEl.paused) mainVideoEl.pause();
         } else {
@@ -461,7 +461,7 @@ export async function exportEditedVideo(
 
       let outgoingSource: MediaSourceElement | null = null;
       if (outSeg) {
-        if (outSeg.clip.kind === 'freeze') {
+        if (outSeg.clip.kind === 'freeze' || outSeg.clip.kind === 'image') {
           outgoingSource = freezeImageMap.get(outSeg.clip.id) ?? null;
           if (!outgoingVideoEl.paused) outgoingVideoEl.pause();
         } else {
@@ -603,6 +603,25 @@ export async function exportEditedVideo(
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
 
+      const primaryClipFilters = seg?.clip.filters ?? filters;
+      const outgoingClipFilters = outSeg?.clip.filters ?? filters;
+      const primaryClipMotion: MotionTransform = seg
+        ? {
+            ...motionTransform,
+            rotate: seg.clip.rotate ?? motionTransform.rotate,
+            flipH: seg.clip.flipH ?? motionTransform.flipH,
+            flipV: seg.clip.flipV ?? motionTransform.flipV,
+          }
+        : motionTransform;
+      const outgoingClipMotion: MotionTransform = outSeg
+        ? {
+            ...motionTransform,
+            rotate: outSeg.clip.rotate ?? motionTransform.rotate,
+            flipH: outSeg.clip.flipH ?? motionTransform.flipH,
+            flipV: outSeg.clip.flipV ?? motionTransform.flipV,
+          }
+        : motionTransform;
+
       renderEditorFrame({
         ctx,
         canvasWidth: dims.width,
@@ -615,7 +634,11 @@ export async function exportEditedVideo(
         transitionProgress: videoState.transitionProgress,
         fitMode,
         filters,
+        primaryClipFilters,
+        outgoingClipFilters,
         motionTransform,
+        primaryClipMotion,
+        outgoingClipMotion,
         mainBgRemoval,
         mainBgReplacementEl: bgReplacementEl,
         precomputedMainMask: mainMask,

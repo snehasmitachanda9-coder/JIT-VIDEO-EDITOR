@@ -50,6 +50,7 @@ import type {
   OverlayLayerItem,
   SelectedTimelineItem,
   SpeedRampMode,
+  StickerCategory,
   StickerKind,
   TextOverlayItem,
   TimelineAudioClip,
@@ -74,7 +75,10 @@ import {
 } from '../utils/effectCatalog';
 import {formatTime} from '../utils/formatTime';
 import {BUILT_IN_SFX_LIST, playSfxPreview} from '../utils/soundEffects';
-import {STICKER_CATALOG} from '../utils/stickerRenderer';
+import {
+  getStickersByCategory,
+  STICKER_CATEGORY_TABS,
+} from '../utils/stickerRenderer';
 import {computeVideoTimelineSegments, getAudioClipDuration} from '../utils/timelineMath';
 import {EffectPreviewCard} from './EffectPreviewCard';
 
@@ -88,6 +92,7 @@ interface BottomToolDockProps {
   canSplit: boolean;
   canFreeze: boolean;
   onSplitSelected: () => void;
+  onInsertHere: () => void;
   onFreezeFrame: () => void;
   onDeleteSelected: () => void;
   // Video & Motion
@@ -239,6 +244,8 @@ export function BottomToolDock(props: BottomToolDockProps) {
   const [fxSubgroup, setFxSubgroup] = useState<Effect34Subgroup>('all');
   const [fxSearch, setFxSearch] = useState('');
   const [pipSection, setPipSection] = useState<'media' | 'bg' | 'ai'>('media');
+  const [stickerCategory, setStickerCategory] =
+    useState<StickerCategory>('social-cta');
   const [watermarkCorner, setWatermarkCorner] =
     useState<WatermarkCorner>('top-right');
   const [previewingSfx, setPreviewingSfx] = useState<BuiltInSfxKind | null>(
@@ -616,6 +623,16 @@ export function BottomToolDock(props: BottomToolDockProps) {
 
                   <button
                     type="button"
+                    onClick={props.onInsertHere}
+                    title="Insert video or photo at playhead (auto-splits if inside a clip)"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Insert Here (+)</span>
+                  </button>
+
+                  <button
+                    type="button"
                     disabled={!props.canFreeze}
                     onClick={props.onFreezeFrame}
                     className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
@@ -687,101 +704,157 @@ export function BottomToolDock(props: BottomToolDockProps) {
                 </div>
 
                 {activeVideoClip && (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-zinc-800/70">
-                    <div>
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>In Point</span>
-                        <span className="font-mono text-zinc-200">
-                          {activeVideoClip.trimStart.toFixed(1)}s
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.max(0, activeVideoClip.trimEnd - 0.3)}
-                        step={0.1}
-                        value={activeVideoClip.trimStart}
-                        onChange={(e) =>
-                          props.onTrimVideoClip(
-                            activeVideoClip.id,
-                            Number(e.target.value),
-                            activeVideoClip.trimEnd
-                          )
-                        }
-                        className="w-full accent-blue-500"
-                      />
+                  <div className="space-y-1.5 pt-1 border-t border-zinc-800/70">
+                    <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                      <span className="truncate">
+                        Active Clip:{' '}
+                        <strong className="text-zinc-200 font-medium">
+                          {activeVideoClip.name}
+                        </strong>
+                      </span>
+                      <span className="font-mono text-zinc-400 shrink-0">
+                        {(activeVideoClip.trimEnd - activeVideoClip.trimStart).toFixed(1)}s
+                      </span>
                     </div>
+                    <div
+                      className={`grid ${
+                        activeVideoClip.kind === 'image' ||
+                        activeVideoClip.kind === 'freeze'
+                          ? 'grid-cols-3'
+                          : 'grid-cols-2 sm:grid-cols-4'
+                      } gap-2`}
+                    >
+                      {activeVideoClip.kind === 'image' ||
+                      activeVideoClip.kind === 'freeze' ? (
+                        <div>
+                          <div className="flex justify-between text-[10px] text-zinc-400">
+                            <span>
+                              {activeVideoClip.kind === 'image'
+                                ? 'Photo Dur'
+                                : 'Freeze Dur'}
+                            </span>
+                            <span className="font-mono text-sky-300">
+                              {(
+                                activeVideoClip.trimEnd -
+                                activeVideoClip.trimStart
+                              ).toFixed(1)}
+                              s
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.5}
+                            max={30}
+                            step={0.5}
+                            value={Math.max(
+                              0.5,
+                              activeVideoClip.trimEnd - activeVideoClip.trimStart
+                            )}
+                            onChange={(e) =>
+                              props.onTrimVideoClip(
+                                activeVideoClip.id,
+                                0,
+                                Number(e.target.value)
+                              )
+                            }
+                            className="w-full accent-sky-500"
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <div className="flex justify-between text-[10px] text-zinc-400">
+                              <span>In Point</span>
+                              <span className="font-mono text-zinc-200">
+                                {activeVideoClip.trimStart.toFixed(1)}s
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={Math.max(0, activeVideoClip.trimEnd - 0.3)}
+                              step={0.1}
+                              value={activeVideoClip.trimStart}
+                              onChange={(e) =>
+                                props.onTrimVideoClip(
+                                  activeVideoClip.id,
+                                  Number(e.target.value),
+                                  activeVideoClip.trimEnd
+                                )
+                              }
+                              className="w-full accent-blue-500"
+                            />
+                          </div>
 
-                    <div>
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>Out Point</span>
-                        <span className="font-mono text-zinc-200">
-                          {activeVideoClip.trimEnd.toFixed(1)}s
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={activeVideoClip.trimStart + 0.3}
-                        max={
-                          activeVideoClip.kind === 'freeze'
-                            ? 30
-                            : activeVideoClip.sourceDuration
-                        }
-                        step={0.1}
-                        value={activeVideoClip.trimEnd}
-                        onChange={(e) =>
-                          props.onTrimVideoClip(
-                            activeVideoClip.id,
-                            activeVideoClip.trimStart,
-                            Number(e.target.value)
-                          )
-                        }
-                        className="w-full accent-blue-500"
-                      />
-                    </div>
+                          <div>
+                            <div className="flex justify-between text-[10px] text-zinc-400">
+                              <span>Out Point</span>
+                              <span className="font-mono text-zinc-200">
+                                {activeVideoClip.trimEnd.toFixed(1)}s
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={activeVideoClip.trimStart + 0.3}
+                              max={activeVideoClip.sourceDuration}
+                              step={0.1}
+                              value={activeVideoClip.trimEnd}
+                              onChange={(e) =>
+                                props.onTrimVideoClip(
+                                  activeVideoClip.id,
+                                  activeVideoClip.trimStart,
+                                  Number(e.target.value)
+                                )
+                              }
+                              className="w-full accent-blue-500"
+                            />
+                          </div>
+                        </>
+                      )}
 
-                    <div>
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>Zoom</span>
-                        <span className="font-mono text-zinc-200">
-                          {Math.round(props.motionTransform.zoom)}%
-                        </span>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>Zoom</span>
+                          <span className="font-mono text-zinc-200">
+                            {Math.round(props.motionTransform.zoom)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={50}
+                          max={300}
+                          step={5}
+                          value={props.motionTransform.zoom}
+                          onChange={(e) =>
+                            props.onUpdateMotionTransform({
+                              zoom: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-blue-500"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={50}
-                        max={300}
-                        step={5}
-                        value={props.motionTransform.zoom}
-                        onChange={(e) =>
-                          props.onUpdateMotionTransform({
-                            zoom: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-blue-500"
-                      />
-                    </div>
 
-                    <div>
-                      <div className="flex justify-between text-[10px] text-zinc-400">
-                        <span>Rotate</span>
-                        <span className="font-mono text-zinc-200">
-                          {props.motionTransform.rotate}°
-                        </span>
+                      <div>
+                        <div className="flex justify-between text-[10px] text-zinc-400">
+                          <span>Clip Rotate</span>
+                          <span className="font-mono text-zinc-200">
+                            {props.motionTransform.rotate}°
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={1}
+                          value={props.motionTransform.rotate}
+                          onChange={(e) =>
+                            props.onUpdateMotionTransform({
+                              rotate: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-blue-500"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={-180}
-                        max={180}
-                        step={1}
-                        value={props.motionTransform.rotate}
-                        onChange={(e) =>
-                          props.onUpdateMotionTransform({
-                            rotate: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-blue-500"
-                      />
                     </div>
                   </div>
                 )}
@@ -1552,89 +1625,155 @@ export function BottomToolDock(props: BottomToolDockProps) {
 
         {/* ================= STICKER ================= */}
         {activeTool === 'sticker' && (
-          <div className="space-y-2">
-            {/* Horizontal Sticker Cards + Face Glow + JIT Watermark */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {STICKER_CATALOG.map((st) => (
-                <button
-                  key={st.kind}
-                  type="button"
-                  onClick={() => props.onAddStickerOverlay(st.kind)}
-                  className="shrink-0 w-16 py-1.5 px-1 rounded-lg border border-zinc-800 bg-[#0D1015] hover:border-blue-500/60 hover:bg-zinc-800/70 flex flex-col items-center gap-0.5"
-                >
-                  <img
-                    src={st.dataUrl}
-                    alt={st.label}
-                    className="w-7 h-7 object-contain"
-                  />
-                  <span className="text-[9px] font-medium text-zinc-300 truncate w-full text-center">
-                    {st.label}
-                  </span>
-                </button>
-              ))}
+          <div className="space-y-1.5">
+            {/* Category Pill Tabs + Always-Accessible JIT Watermark */}
+            <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+              <div className="flex items-center gap-1 shrink-0">
+                {STICKER_CATEGORY_TABS.map((tab) => {
+                  const isActiveTab = stickerCategory === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setStickerCategory(tab.id)}
+                      className={`px-2.5 py-1 rounded-full text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                        isActiveTab
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'bg-zinc-800/90 text-zinc-300 hover:bg-zinc-700'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
 
-              <div className="shrink-0 rounded-lg border border-zinc-800 bg-[#0D1015] p-1.5 flex items-center gap-1.5">
+              {/* Compact JIT Watermark TL / TR / BL / BR */}
+              <div className="shrink-0 flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#0D1015] px-1.5 py-0.5">
                 <img
                   src={JIT_LOGO_URL}
                   alt="JIT"
-                  className="w-7 h-7 rounded bg-white p-0.5 object-contain"
+                  className="w-4 h-4 rounded bg-white p-0.5 object-contain"
                 />
-                <div className="flex flex-col gap-1">
-                  <button
-                    type="button"
-                    onClick={() => props.onAddJitLogoWatermark(watermarkCorner)}
-                    className="px-2 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-[10px] font-semibold text-white whitespace-nowrap"
-                  >
-                    + JIT Watermark
-                  </button>
-                  <div className="flex items-center gap-0.5">
-                    {(
-                      ['top-left', 'top-right', 'bottom-left', 'bottom-right'] as WatermarkCorner[]
-                    ).map((corner) => (
-                      <button
-                        key={corner}
-                        type="button"
-                        onClick={() => setWatermarkCorner(corner)}
-                        className={`px-1 rounded text-[9px] uppercase ${
-                          watermarkCorner === corner
-                            ? 'bg-zinc-200 text-zinc-900 font-bold'
-                            : 'bg-zinc-800 text-zinc-400'
-                        }`}
-                      >
-                        {WATERMARK_CORNER_POSITIONS[corner].label
-                          .split(' ')
-                          .map((w) => w[0])
-                          .join('')}
-                      </button>
-                    ))}
-                  </div>
+                <button
+                  type="button"
+                  onClick={() => props.onAddJitLogoWatermark(watermarkCorner)}
+                  className="px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-[9px] font-semibold text-white whitespace-nowrap"
+                >
+                  + JIT Watermark
+                </button>
+                <div className="flex items-center gap-0.5">
+                  {(
+                    [
+                      'top-left',
+                      'top-right',
+                      'bottom-left',
+                      'bottom-right',
+                    ] as WatermarkCorner[]
+                  ).map((corner) => (
+                    <button
+                      key={corner}
+                      type="button"
+                      onClick={() => setWatermarkCorner(corner)}
+                      className={`px-1 rounded text-[8px] uppercase ${
+                        watermarkCorner === corner
+                          ? 'bg-zinc-200 text-zinc-900 font-bold'
+                          : 'bg-zinc-800 text-zinc-400'
+                      }`}
+                    >
+                      {WATERMARK_CORNER_POSITIONS[corner].label
+                        .split(' ')
+                        .map((w) => w[0])
+                        .join('')}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
 
-            <div className="flex items-center gap-3 pt-1 border-t border-zinc-800/70">
-              <div className="flex-1">
-                <div className="flex justify-between text-[10px] text-zinc-400">
-                  <span>Face Glow Beauty</span>
-                  <span className="font-mono text-zinc-200">
-                    {props.filters.faceGlow}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  value={props.filters.faceGlow}
-                  onChange={(e) =>
-                    props.onUpdateFilters({faceGlow: Number(e.target.value)})
-                  }
-                  className="w-full accent-pink-500"
-                />
-              </div>
+            {/* Category Sticker Cards */}
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+              {getStickersByCategory(stickerCategory).map((st) => {
+                const isWide = st.aspectRatio >= 2.0;
+                return (
+                  <button
+                    key={st.kind}
+                    type="button"
+                    onClick={() => props.onAddStickerOverlay(st.kind)}
+                    title={`Add ${st.label} sticker (3s)`}
+                    className={`shrink-0 ${
+                      isWide ? 'w-[92px]' : 'w-[70px]'
+                    } py-1.5 px-1.5 rounded-lg border border-zinc-800 bg-[#0D1015] hover:border-blue-500/70 hover:bg-zinc-800/70 flex flex-col items-center gap-1 transition-colors`}
+                  >
+                    <div className="h-7 w-full flex items-center justify-center">
+                      <img
+                        src={st.dataUrl}
+                        alt={st.label}
+                        className="max-h-7 max-w-full object-contain pointer-events-none"
+                      />
+                    </div>
+                    <span className="text-[9px] font-medium text-zinc-300 truncate w-full text-center">
+                      {st.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
 
-              {props.selectedOverlay && (
+            {/* Face Glow + Selected Sticker Animation / Opacity / Rotate / Delete */}
+            <div className="flex items-center gap-2.5 pt-1 border-t border-zinc-800/70 overflow-x-auto no-scrollbar">
+              {!props.selectedOverlay ? (
+                <div className="flex-1 min-w-[140px]">
+                  <div className="flex justify-between text-[10px] text-zinc-400">
+                    <span>Face Glow Beauty</span>
+                    <span className="font-mono text-zinc-200">
+                      {props.filters.faceGlow}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={props.filters.faceGlow}
+                    onChange={(e) =>
+                      props.onUpdateFilters({faceGlow: Number(e.target.value)})
+                    }
+                    className="w-full accent-pink-500"
+                  />
+                </div>
+              ) : (
                 <>
-                  <div className="flex-1">
+                  <div className="shrink-0 flex items-center gap-1">
+                    <span className="text-[9px] text-zinc-400 mr-0.5">
+                      Anim
+                    </span>
+                    {(
+                      [
+                        {id: 'pop', label: 'Pop'},
+                        {id: 'bounce', label: 'Bounce'},
+                        {id: 'slide-up', label: 'Slide'},
+                        {id: 'none', label: 'Static'},
+                      ] as Array<{id: OverlayAnimationPreset; label: string}>
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          props.onUpdateOverlay(props.selectedOverlay!.id, {
+                            animation: opt.id,
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                          (props.selectedOverlay?.animation ?? 'none') === opt.id
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex-1 min-w-[84px]">
                     <div className="flex justify-between text-[10px] text-zinc-400">
                       <span>Opacity</span>
                       <span className="font-mono text-zinc-200">
@@ -1655,7 +1794,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                       className="w-full accent-blue-500"
                     />
                   </div>
-                  <div className="flex-1">
+                  <div className="flex-1 min-w-[84px]">
                     <div className="flex justify-between text-[10px] text-zinc-400">
                       <span>Rotate</span>
                       <span className="font-mono text-zinc-200">
@@ -1681,7 +1820,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                       props.onDeleteOverlay(props.selectedOverlay!.id)
                     }
                     aria-label="Delete sticker"
-                    className="p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300"
+                    className="shrink-0 p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300"
                   >
                     <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -2109,15 +2248,13 @@ export function BottomToolDock(props: BottomToolDockProps) {
                             {asset.name}
                           </p>
                           <div className="flex items-center gap-1">
-                            {isVideo && (
-                              <button
-                                type="button"
-                                onClick={() => props.onAddVideoToTimeline(asset)}
-                                className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-blue-600 text-[9px] font-medium text-zinc-200"
-                              >
-                                +Main
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => props.onAddVideoToTimeline(asset)}
+                              className="px-1.5 py-0.5 rounded bg-zinc-800 hover:bg-blue-600 text-[9px] font-medium text-zinc-200"
+                            >
+                              +Main
+                            </button>
                             <button
                               type="button"
                               onClick={() => props.onAddOverlayToTimeline(asset)}

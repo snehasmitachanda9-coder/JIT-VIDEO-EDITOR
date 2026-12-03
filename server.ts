@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import type {Request, Response} from 'express';
+import http from 'node:http';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {GoogleGenAI, Type} from '@google/genai';
@@ -200,10 +201,15 @@ app.post('/api/gemini/studio', async (req: Request, res: Response) => {
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (!isProduction) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        ws: {server: httpServer},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -215,7 +221,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`JIT Video Editor server listening on http://0.0.0.0:${PORT}`);
   });
 }

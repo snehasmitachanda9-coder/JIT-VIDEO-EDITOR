@@ -276,18 +276,23 @@ export function PreviewCanvasPlayer({
     };
   }, [targetDims.width, targetDims.height, isFullPreview]);
 
-  // Preload freeze-frame HTMLImageElements
+  // Preload freeze-frame & photo HTMLImageElements on main track
   useEffect(() => {
     const map = freezeImagesRef.current;
     const activeIds = new Set(
-      videoClips.filter((c) => c.kind === 'freeze').map((c) => c.id)
+      videoClips
+        .filter((c) => c.kind === 'freeze' || c.kind === 'image')
+        .map((c) => c.id)
     );
     for (const id of map.keys()) {
       if (!activeIds.has(id)) map.delete(id);
     }
     for (const clip of videoClips) {
-      if (clip.kind !== 'freeze' || map.has(clip.id)) continue;
+      if ((clip.kind !== 'freeze' && clip.kind !== 'image') || map.has(clip.id)) {
+        continue;
+      }
       const img = new Image();
+      img.crossOrigin = 'anonymous';
       img.onload = () => setRenderTick((t) => t + 1);
       img.src = clip.url;
       map.set(clip.id, img);
@@ -592,7 +597,7 @@ export function PreviewCanvasPlayer({
       const seg = activeState.primary;
       if (!seg) return null;
       const src: MediaSourceElement | null =
-        seg.clip.kind === 'freeze'
+        seg.clip.kind === 'freeze' || seg.clip.kind === 'image'
           ? freezeImagesRef.current.get(seg.clip.id) ?? null
           : videoRefA.current;
       if (!src || !isMediaReady(src)) return null;
@@ -622,7 +627,7 @@ export function PreviewCanvasPlayer({
       videoEl: HTMLVideoElement | null
     ): MediaSourceElement | null => {
       if (!seg) return null;
-      if (seg.clip.kind === 'freeze') {
+      if (seg.clip.kind === 'freeze' || seg.clip.kind === 'image') {
         return freezeImagesRef.current.get(seg.clip.id) ?? null;
       }
       return videoEl;
@@ -669,6 +674,25 @@ export function PreviewCanvasPlayer({
             state.outgoing.effectiveDuration
           : 1;
 
+      const primaryClipFilters = state.primary?.clip.filters ?? filters;
+      const outgoingClipFilters = state.outgoing?.clip.filters ?? filters;
+      const primaryClipMotion: MotionTransform = state.primary
+        ? {
+            ...motionTransform,
+            rotate: state.primary.clip.rotate ?? motionTransform.rotate,
+            flipH: state.primary.clip.flipH ?? motionTransform.flipH,
+            flipV: state.primary.clip.flipV ?? motionTransform.flipV,
+          }
+        : motionTransform;
+      const outgoingClipMotion: MotionTransform = state.outgoing
+        ? {
+            ...motionTransform,
+            rotate: state.outgoing.clip.rotate ?? motionTransform.rotate,
+            flipH: state.outgoing.clip.flipH ?? motionTransform.flipH,
+            flipV: state.outgoing.clip.flipV ?? motionTransform.flipV,
+          }
+        : motionTransform;
+
       const result = renderEditorFrame({
         ctx,
         canvasWidth: stageSize.width,
@@ -681,7 +705,11 @@ export function PreviewCanvasPlayer({
         transitionProgress: state.transitionProgress,
         fitMode,
         filters,
+        primaryClipFilters,
+        outgoingClipFilters,
         motionTransform,
+        primaryClipMotion,
+        outgoingClipMotion,
         mainBgRemoval,
         mainBgReplacementEl: bgReplacementElRef.current,
         effectItems,
@@ -784,7 +812,7 @@ export function PreviewCanvasPlayer({
       playing: boolean
     ) => {
       if (!videoEl) return;
-      if (!seg || seg.clip.kind === 'freeze') {
+      if (!seg || seg.clip.kind === 'freeze' || seg.clip.kind === 'image') {
         if (!videoEl.paused) videoEl.pause();
         if (!seg && videoEl.getAttribute('src')) {
           videoEl.removeAttribute('src');
@@ -846,8 +874,8 @@ export function PreviewCanvasPlayer({
               // ignore
             }
           }
-        } else if (videoEl.paused) {
-          if (Math.abs(videoEl.currentTime - expectedSourceTime) > 0.15) {
+        } else {
+          if (Math.abs(videoEl.currentTime - expectedSourceTime) > 0.25 && !videoEl.seeking) {
             try {
               videoEl.currentTime = Math.min(
                 seg.clip.trimEnd,
@@ -857,7 +885,7 @@ export function PreviewCanvasPlayer({
               // ignore
             }
           }
-          if (expectedSourceTime < seg.clip.trimEnd - 0.05) {
+          if (videoEl.paused && expectedSourceTime < seg.clip.trimEnd - 0.05) {
             void videoEl.play().catch(() => {});
           }
         }
@@ -1074,6 +1102,18 @@ export function PreviewCanvasPlayer({
             }
             if (expectedSource < currentSeg.clip.trimEnd - 0.05) {
               void videoA.play().catch(() => {});
+            }
+          } else if (
+            !videoA.seeking &&
+            Math.abs(videoA.currentTime - expectedSource) > 0.28
+          ) {
+            try {
+              videoA.currentTime = Math.min(
+                currentSeg.clip.trimEnd,
+                Math.max(currentSeg.clip.trimStart, expectedSource)
+              );
+            } catch {
+              // ignore
             }
           }
 

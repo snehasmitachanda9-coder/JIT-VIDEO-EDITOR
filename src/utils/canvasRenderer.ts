@@ -1718,7 +1718,11 @@ function drawClipTransition(params: {
   transitionProgress: number;
   fitMode: VideoFitMode;
   filters: VideoFilters;
+  primaryClipFilters?: VideoFilters;
+  outgoingClipFilters?: VideoFilters;
   motionTransform: MotionTransform;
+  primaryClipMotion?: MotionTransform;
+  outgoingClipMotion?: MotionTransform;
   timedMotion: TimedMotionDelta;
   currentTime: number;
   isExport: boolean;
@@ -1739,7 +1743,11 @@ function drawClipTransition(params: {
     transitionProgress,
     fitMode,
     filters,
+    primaryClipFilters,
+    outgoingClipFilters,
     motionTransform,
+    primaryClipMotion,
+    outgoingClipMotion,
     timedMotion,
     currentTime,
     isExport,
@@ -1747,6 +1755,10 @@ function drawClipTransition(params: {
 
   const p = Math.min(1, Math.max(0, transitionProgress));
   const easedP = easeInOutQuad(p);
+  const effectivePrimaryFilters = primaryClipFilters ?? filters;
+  const effectiveOutgoingFilters = outgoingClipFilters ?? filters;
+  const effectivePrimaryMotion = primaryClipMotion ?? motionTransform;
+  const effectiveOutgoingMotion = outgoingClipMotion ?? motionTransform;
 
   const drawOut = (customFilters?: VideoFilters) =>
     drawTransformedSingleSource({
@@ -1757,8 +1769,8 @@ function drawClipTransition(params: {
       naturalW: ow,
       naturalH: oh,
       fitMode,
-      filters: customFilters ?? filters,
-      motionTransform,
+      filters: customFilters ?? effectiveOutgoingFilters,
+      motionTransform: effectiveOutgoingMotion,
       timedMotion,
       clipProgress: outgoingClipProgress,
       currentTime,
@@ -1774,8 +1786,8 @@ function drawClipTransition(params: {
       naturalW: pw,
       naturalH: ph,
       fitMode,
-      filters: customFilters ?? filters,
-      motionTransform,
+      filters: customFilters ?? effectivePrimaryFilters,
+      motionTransform: effectivePrimaryMotion,
       timedMotion,
       clipProgress: primaryClipProgress,
       currentTime,
@@ -1931,11 +1943,17 @@ function drawClipTransition(params: {
       const blurPx = Number((peak * 18).toFixed(1));
       ctx.save();
       ctx.globalAlpha = 1 - easedP;
-      drawOut({...filters, blur: Math.max(filters.blur, blurPx)});
+      drawOut({
+        ...effectiveOutgoingFilters,
+        blur: Math.max(effectiveOutgoingFilters.blur, blurPx),
+      });
       ctx.restore();
       ctx.save();
       ctx.globalAlpha = easedP;
-      drawIn({...filters, blur: Math.max(filters.blur, blurPx)});
+      drawIn({
+        ...effectivePrimaryFilters,
+        blur: Math.max(effectivePrimaryFilters.blur, blurPx),
+      });
       ctx.restore();
       break;
     }
@@ -1974,8 +1992,8 @@ function drawClipTransition(params: {
           naturalW: ow,
           naturalH: oh,
           fitMode,
-          filters,
-          motionTransform,
+          filters: effectiveOutgoingFilters,
+          motionTransform: effectiveOutgoingMotion,
           timedMotion,
           clipProgress: outgoingClipProgress,
           currentTime,
@@ -1989,8 +2007,8 @@ function drawClipTransition(params: {
           naturalW: pw,
           naturalH: ph,
           fitMode,
-          filters,
-          motionTransform,
+          filters: effectivePrimaryFilters,
+          motionTransform: effectivePrimaryMotion,
           timedMotion,
           clipProgress: primaryClipProgress,
           currentTime,
@@ -2123,7 +2141,11 @@ export function renderEditorFrame(params: {
   transitionProgress?: number;
   fitMode: VideoFitMode;
   filters: VideoFilters;
+  primaryClipFilters?: VideoFilters;
+  outgoingClipFilters?: VideoFilters;
   motionTransform: MotionTransform;
+  primaryClipMotion?: MotionTransform;
+  outgoingClipMotion?: MotionTransform;
   mainBgRemoval: BackgroundRemovalConfig;
   mainBgReplacementEl?: MediaSourceElement | null;
   precomputedMainMask?: HTMLCanvasElement | null;
@@ -2152,7 +2174,11 @@ export function renderEditorFrame(params: {
     transitionProgress = 0,
     fitMode,
     filters,
+    primaryClipFilters,
+    outgoingClipFilters,
     motionTransform,
+    primaryClipMotion,
+    outgoingClipMotion,
     mainBgRemoval,
     mainBgReplacementEl = null,
     precomputedMainMask,
@@ -2169,6 +2195,11 @@ export function renderEditorFrame(params: {
     isExport = false,
     onMaskUpdated,
   } = params;
+
+  const effectivePrimaryFilters = primaryClipFilters ?? filters;
+  const effectiveOutgoingFilters = outgoingClipFilters ?? filters;
+  const effectivePrimaryMotion = primaryClipMotion ?? motionTransform;
+  const effectiveOutgoingMotion = outgoingClipMotion ?? motionTransform;
 
   ctx.save();
   ctx.imageSmoothingEnabled = true;
@@ -2259,8 +2290,12 @@ export function renderEditorFrame(params: {
         transition,
         transitionProgress,
         fitMode,
-        filters,
-        motionTransform,
+        filters: effectivePrimaryFilters,
+        primaryClipFilters: effectivePrimaryFilters,
+        outgoingClipFilters: effectiveOutgoingFilters,
+        motionTransform: effectivePrimaryMotion,
+        primaryClipMotion: effectivePrimaryMotion,
+        outgoingClipMotion: effectiveOutgoingMotion,
         timedMotion,
         currentTime,
         isExport,
@@ -2274,8 +2309,8 @@ export function renderEditorFrame(params: {
         naturalW: pw,
         naturalH: ph,
         fitMode,
-        filters,
-        motionTransform,
+        filters: effectivePrimaryFilters,
+        motionTransform: effectivePrimaryMotion,
         timedMotion,
         clipProgress: primaryClipProgress,
         currentTime,
@@ -2307,6 +2342,24 @@ export function renderEditorFrame(params: {
       overlay.endTime,
       scaleFactor
     );
+
+    const isAnimatedSticker =
+      overlay.kind === 'sticker' && overlay.animation !== 'none';
+    const stickerElapsed = Math.max(0, currentTime - overlay.startTime);
+    const stickerPulse = isAnimatedSticker
+      ? 1 + 0.04 * Math.sin(stickerElapsed * 5.0)
+      : 1;
+    const stickerLocalNudgeX =
+      isAnimatedSticker && overlay.stickerKind === 'neon-red-arrow'
+        ? Math.sin(stickerElapsed * 6.5) * 6 * scaleFactor
+        : 0;
+    const stickerLocalNudgeY =
+      isAnimatedSticker &&
+      (overlay.stickerKind === 'swipe-up' ||
+        overlay.stickerKind === 'hand-pointer' ||
+        overlay.stickerKind === 'link-in-bio')
+        ? Math.sin(stickerElapsed * 6.5) * 5 * scaleFactor
+        : 0;
 
     const swayX = overlay.followMotion ? timedMotion.shakeOffsetX * 0.9 : 0;
     const swayY = overlay.followMotion ? timedMotion.shakeOffsetY * 0.9 : 0;
@@ -2340,6 +2393,23 @@ export function renderEditorFrame(params: {
       ctx.shadowBlur = 10 * scaleFactor;
       ctx.shadowOffsetX = 6 * scaleFactor;
       ctx.shadowOffsetY = 8 * scaleFactor;
+    } else if (isAnimatedSticker && overlay.stickerKind) {
+      const sk = overlay.stickerKind;
+      if (
+        sk === 'yt-subscribe' ||
+        sk === 'live-dot' ||
+        sk === 'double-tap' ||
+        sk === 'neon-red-arrow' ||
+        sk === 'glow-circle'
+      ) {
+        ctx.shadowColor = 'rgba(244, 63, 94, 0.55)';
+        ctx.shadowBlur =
+          (8 + 5 * (0.5 + 0.5 * Math.sin(stickerElapsed * 5.0))) * scaleFactor;
+      } else if (sk === 'viral-fire' || sk === 'highlight-box') {
+        ctx.shadowColor = 'rgba(250, 204, 21, 0.5)';
+        ctx.shadowBlur =
+          (7 + 4 * (0.5 + 0.5 * Math.sin(stickerElapsed * 5.0))) * scaleFactor;
+      }
     }
 
     if (overlay.animation === 'typewriter' && anim.revealFrac < 1) {
@@ -2368,7 +2438,8 @@ export function renderEditorFrame(params: {
         (motionTransform.zoom / 100) *
         animZoom *
         timedMotion.zoomMultiplier *
-        anim.scaleMult;
+        anim.scaleMult *
+        stickerPulse;
       const panPxX =
         (motionTransform.panX / 100) * (canvasWidth * 0.5) +
         timedMotion.offsetX;
@@ -2383,6 +2454,9 @@ export function renderEditorFrame(params: {
       const sy = totalZoom * (motionTransform.flipV ? -1 : 1);
       ctx.translate(centerX + panPxX, centerY + panPxY);
       if (rad !== 0) ctx.rotate(rad);
+      if (stickerLocalNudgeX !== 0 || stickerLocalNudgeY !== 0) {
+        ctx.translate(stickerLocalNudgeX, stickerLocalNudgeY);
+      }
       ctx.scale(sx, sy);
       ctx.filter = buildCanvasFilterString(filters);
       ctx.drawImage(
@@ -2399,7 +2473,10 @@ export function renderEditorFrame(params: {
     } else {
       ctx.translate(centerX, centerY);
       if (overlayRotationRad !== 0) ctx.rotate(overlayRotationRad);
-      ctx.scale(anim.scaleMult, anim.scaleMult);
+      if (stickerLocalNudgeX !== 0 || stickerLocalNudgeY !== 0) {
+        ctx.translate(stickerLocalNudgeX, stickerLocalNudgeY);
+      }
+      ctx.scale(anim.scaleMult * stickerPulse, anim.scaleMult * stickerPulse);
       ctx.drawImage(
         cutout,
         0,
@@ -2468,9 +2545,10 @@ export function renderEditorFrame(params: {
 
   // 2.4 Global Color Grading, Vignette, Face Glow & Timed Filter/Glitch/FX34 Transforms
   if (mainReady || hasActivePipOverlay) {
-    drawColorGradingAndVignette(ctx, canvasWidth, canvasHeight, filters);
-    if (filters.faceGlow > 0) {
-      drawFaceGlowBeautyPass(ctx, canvasWidth, canvasHeight, filters.faceGlow);
+    const gradingFilters = mainReady ? effectivePrimaryFilters : filters;
+    drawColorGradingAndVignette(ctx, canvasWidth, canvasHeight, gradingFilters);
+    if (gradingFilters.faceGlow > 0) {
+      drawFaceGlowBeautyPass(ctx, canvasWidth, canvasHeight, gradingFilters.faceGlow);
     }
     if (effectItems.length > 0) {
       drawFx34FrameTransforms({

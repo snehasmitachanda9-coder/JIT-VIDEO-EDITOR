@@ -136,16 +136,58 @@ export interface TimelineEffectItem {
   speedRampMode?: SpeedRampMode;
 }
 
+export type StickerCategory =
+  | 'social-cta'
+  | 'trending'
+  | 'reactions'
+  | 'badges-arrows';
+
 export type StickerKind =
-  | 'sunglasses'
+  // Social CTA
+  | 'yt-subscribe'
+  | 'yt-subscribed'
+  | 'follow-plus'
+  | 'like-thumb'
+  | 'heart-10k'
+  | 'double-tap'
+  | 'share-arrow'
+  | 'comment-bubble'
+  | 'link-in-bio'
+  // Trending Reels & Shorts
+  | 'new-badge'
+  | 'viral-fire'
+  | 'hundred-pct'
+  | 'must-watch'
+  | 'wait-for-it'
+  | 'part-2'
+  | 'live-dot'
+  | 'sale-offer'
+  | 'top-5'
+  | 'boom-comic'
+  | 'speech-bubble'
+  // Reactions & Emojis
+  | 'mind-blown'
+  | 'love-eyes'
+  | 'laugh'
+  | 'shocked'
+  | 'clapping'
+  | 'salute'
+  | 'thinking'
+  | 'sparkles'
   | 'crown'
   | 'fire'
   | 'heart'
-  | 'laugh'
   | 'thumbs-up'
-  | 'star'
+  // Badges & Arrows
+  | 'neon-red-arrow'
+  | 'hand-pointer'
+  | 'swipe-up'
+  | 'look-here'
+  | 'glow-circle'
+  | 'highlight-box'
+  | 'sunglasses'
   | 'party-hat'
-  | 'speech-bubble';
+  | 'star';
 
 export type OverlayAnimationPreset =
   | 'none'
@@ -272,7 +314,7 @@ export interface AudioAsset {
 
 export interface TimelineVideoClip {
   id: string;
-  kind: 'video' | 'freeze';
+  kind: 'video' | 'freeze' | 'image';
   assetId: string;
   name: string;
   url: string;
@@ -282,6 +324,10 @@ export interface TimelineVideoClip {
   trimEnd: number;
   transitionIn: ClipTransition;
   reversed?: boolean;
+  rotate?: number;
+  flipH?: boolean;
+  flipV?: boolean;
+  filters?: VideoFilters;
 }
 
 export interface OverlayLayerItem {

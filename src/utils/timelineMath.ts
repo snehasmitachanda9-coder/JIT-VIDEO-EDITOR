@@ -28,7 +28,7 @@ export function getVideoClipEffectiveDuration(
   playbackSpeed: number
 ): number {
   const raw = Math.max(0.1, clip.trimEnd - clip.trimStart);
-  if (clip.kind === 'freeze') {
+  if (clip.kind === 'freeze' || clip.kind === 'image') {
     return raw;
   }
   const safeSpeed = Math.max(0.25, Math.min(4, playbackSpeed));
@@ -164,7 +164,7 @@ export function resolveSegmentSourceTime(
   playbackSpeed: number,
   effectItems: TimelineEffectItem[] = []
 ): number {
-  if (seg.clip.kind === 'freeze') {
+  if (seg.clip.kind === 'freeze' || seg.clip.kind === 'image') {
     return seg.clip.trimStart;
   }
   const safeSpeed = Math.max(0.25, Math.min(4, playbackSpeed));
@@ -215,7 +215,7 @@ export function computeVideoTimelineSegments(
     const timelineStart =
       i === 0 ? 0 : Math.max(0, segments[i - 1].timelineEnd - overlap);
     const effectiveDuration =
-      clip.kind === 'freeze'
+      clip.kind === 'freeze' || clip.kind === 'image'
         ? baseEffective
         : solveWarpedClipDuration(ramps, timelineStart, baseEffective);
     const timelineEnd = timelineStart + effectiveDuration;

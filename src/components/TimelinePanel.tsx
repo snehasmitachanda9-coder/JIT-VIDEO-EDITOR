@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   CloudRain,
+  Image as ImageIcon,
   Layers,
   Music,
   Plus,
@@ -46,6 +47,7 @@ interface TimelinePanelProps {
   onSelectItem: (item: SelectedTimelineItem) => void;
   onSeek: (time: number) => void;
   onOpenTransitionForClip: (clipId: string) => void;
+  onInsertAtIndex: (insertIndex: number) => void;
   onOpenUpload: () => void;
   onTrimVideoClip: (id: string, trimStart: number, trimEnd: number) => void;
   onUpdateEffectItem: (id: string, patch: Partial<TimelineEffectItem>) => void;
@@ -66,7 +68,7 @@ type DragOperation =
       initialX: number;
       origTrimStart: number;
       origTrimEnd: number;
-      clipKind: 'video' | 'freeze';
+      clipKind: 'video' | 'freeze' | 'image';
     }
   | {
       kind: 'video-trim-right';
@@ -75,7 +77,7 @@ type DragOperation =
       origTrimStart: number;
       origTrimEnd: number;
       sourceDuration: number;
-      clipKind: 'video' | 'freeze';
+      clipKind: 'video' | 'freeze' | 'image';
     }
   | {
       kind: 'effect-move';
@@ -196,6 +198,7 @@ export function TimelinePanel({
   onSelectItem,
   onSeek,
   onOpenTransitionForClip,
+  onInsertAtIndex,
   onOpenUpload,
   onTrimVideoClip,
   onUpdateEffectItem,
@@ -321,7 +324,8 @@ export function TimelinePanel({
     const deltaSec = (e.clientX - op.initialX) / pxPerSecond;
 
     if (op.kind === 'video-trim-left') {
-      const mult = op.clipKind === 'freeze' ? 1 : playbackSpeed;
+      const isStill = op.clipKind === 'freeze' || op.clipKind === 'image';
+      const mult = isStill ? 1 : playbackSpeed;
       const sourceDelta = deltaSec * mult;
       const nextStart = Math.max(
         0,
@@ -329,9 +333,10 @@ export function TimelinePanel({
       );
       onTrimVideoClip(op.id, nextStart, op.origTrimEnd);
     } else if (op.kind === 'video-trim-right') {
-      const mult = op.clipKind === 'freeze' ? 1 : playbackSpeed;
+      const isStill = op.clipKind === 'freeze' || op.clipKind === 'image';
+      const mult = isStill ? 1 : playbackSpeed;
       const sourceDelta = deltaSec * mult;
-      const maxEnd = op.clipKind === 'freeze' ? 30 : op.sourceDuration;
+      const maxEnd = isStill ? 60 : op.sourceDuration;
       const nextEnd = Math.min(
         maxEnd,
         Math.max(op.origTrimStart + 0.25, op.origTrimEnd + sourceDelta)
@@ -580,8 +585,14 @@ export function TimelinePanel({
                     selectedItem?.track === 'video' &&
                     selectedItem.id === seg.clip.id;
                   const isFreeze = seg.clip.kind === 'freeze';
+                  const isImage = seg.clip.kind === 'image';
                   const hasTransition =
                     idx > 0 && seg.clip.transitionIn.type !== 'none';
+                  const hasClipCustomStyle =
+                    Boolean(seg.clip.rotate) ||
+                    Boolean(seg.clip.flipH) ||
+                    Boolean(seg.clip.flipV) ||
+                    (seg.clip.filters && seg.clip.filters.preset !== 'none');
 
                   return (
                     <div key={seg.clip.id} className="contents">
@@ -605,7 +616,9 @@ export function TimelinePanel({
                             ? 'border-white ring-2 ring-blue-500/80 z-10'
                             : isFreeze
                               ? 'border-indigo-400/70'
-                              : 'border-zinc-600/80 hover:border-zinc-400'
+                              : isImage
+                                ? 'border-sky-400/70'
+                                : 'border-zinc-600/80 hover:border-zinc-400'
                         }`}
                       >
                         {/* Dark scrim for crisp readability over filmstrip */}
@@ -637,6 +650,12 @@ export function TimelinePanel({
                                 aria-hidden="true"
                               />
                             )}
+                            {isImage && (
+                              <ImageIcon
+                                className="w-2.5 h-2.5 text-sky-300 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
                             {seg.clip.reversed && (
                               <RotateCcw
                                 className="w-2.5 h-2.5 text-amber-300 shrink-0"
@@ -646,6 +665,12 @@ export function TimelinePanel({
                             <span className="text-[9px] font-medium text-white truncate drop-shadow">
                               {seg.clip.name}
                             </span>
+                            {hasClipCustomStyle && (
+                              <span
+                                className="w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0"
+                                title="Custom rotation or filter"
+                              />
+                            )}
                           </span>
                           <span className="text-[9px] font-mono tabular-nums text-zinc-100 bg-black/55 px-1 rounded shrink-0">
                             {seg.effectiveDuration.toFixed(1)}s
@@ -672,34 +697,51 @@ export function TimelinePanel({
                         </div>
                       </div>
 
-                      {/* Transition Indicator Button Between Adjacent Clips */}
+                      {/* Visible Joint Between Split / Adjacent Clips: Transition (|) & Insert (+) */}
                       {idx > 0 && (
-                        <button
-                          type="button"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onOpenTransitionForClip(seg.clip.id);
-                          }}
-                          title={
-                            hasTransition
-                              ? `Transition: ${seg.clip.transitionIn.type} (${seg.clip.transitionIn.duration.toFixed(1)}s)`
-                              : 'Add transition'
-                          }
+                        <div
                           style={{
                             left:
                               (seg.timelineStart +
                                 seg.effectiveTransitionIn / 2) *
                               pxPerSecond,
                           }}
-                          className={`absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 w-5 h-5 rounded-md border flex items-center justify-center text-[11px] font-bold transition-colors ${
-                            hasTransition
-                              ? 'bg-blue-600 border-white text-white shadow-md'
-                              : 'bg-[#171B22] border-zinc-500 text-zinc-200 hover:border-blue-400 hover:text-white'
-                          }`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 inline-flex items-center rounded-md border border-zinc-500/90 bg-[#151922] shadow-md overflow-hidden"
                         >
-                          |
-                        </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenTransitionForClip(seg.clip.id);
+                            }}
+                            title={
+                              hasTransition
+                                ? `Transition: ${seg.clip.transitionIn.type} (${seg.clip.transitionIn.duration.toFixed(1)}s)`
+                                : 'Add transition at joint'
+                            }
+                            aria-label="Edit transition at joint"
+                            className={`w-4 h-5 flex items-center justify-center text-[10px] font-bold transition-colors ${
+                              hasTransition
+                                ? 'bg-blue-600 text-white'
+                                : 'text-zinc-200 hover:bg-zinc-700 hover:text-white'
+                            }`}
+                          >
+                            |
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInsertAtIndex(idx);
+                            }}
+                            title="Insert video or photo at this joint"
+                            aria-label="Insert media at split joint"
+                            className="w-4 h-5 border-l border-zinc-600/80 flex items-center justify-center text-emerald-300 hover:bg-emerald-600 hover:text-white transition-colors"
+                          >
+                            <Plus className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                        </div>
                       )}
                     </div>
                   );

@@ -147,7 +147,7 @@ export async function saveProjectToIndexedDB(
   }
 
   for (const clip of state.videoClips) {
-    if (clip.kind === 'video' && isBlobUrl(clip.url)) {
+    if ((clip.kind === 'video' || clip.kind === 'image') && isBlobUrl(clip.url)) {
       const mediaKey = `media:${clip.assetId}`;
       if (!referencedSources.has(mediaKey)) {
         referencedSources.set(mediaKey, clip.url);
