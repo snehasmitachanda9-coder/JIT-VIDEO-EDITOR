@@ -1,6 +1,7 @@
 import {useRef, useState, type ChangeEvent} from 'react';
 import {
   ArrowLeftRight,
+  Award,
   Check,
   CloudRain,
   CloudSnow,
@@ -103,6 +104,7 @@ interface BottomToolDockProps {
   onTrimVideoClip: (id: string, trimStart: number, trimEnd: number) => void;
   onToggleReverseClip: (clipId?: string) => void;
   onUpdateClipTransition: (clipId: string, transition: ClipTransition) => void;
+  onApplyTransitionToAll: (transition: ClipTransition) => void;
   motionTransform: MotionTransform;
   onUpdateMotionTransform: (patch: Partial<MotionTransform>) => void;
   onResetMotionTransform: () => void;
@@ -131,6 +133,7 @@ interface BottomToolDockProps {
   onDeleteOverlay: (id: string) => void;
   onAddStickerOverlay: (kind: StickerKind) => void;
   onAddJitLogoWatermark: (corner: WatermarkCorner) => void;
+  onUploadCustomLogo: (file: File, corner: WatermarkCorner) => void;
   bgTargetKey: string;
   onChangeBgTargetKey: (key: string) => void;
   mainBgRemoval: BackgroundRemovalConfig;
@@ -180,6 +183,7 @@ const TOOL_BUTTONS: Array<{
   {id: 'music', label: 'MUSIC', icon: Music},
   {id: 'text', label: 'TEXT', icon: TypeIcon},
   {id: 'sticker', label: 'STICKER', icon: Smile},
+  {id: 'logo', label: 'LOGO', icon: Award},
   {id: 'effect', label: 'EFFECT', icon: Sparkles},
   {id: 'filter', label: 'FILTER', icon: Sliders},
   {id: 'speed', label: 'SPEED', icon: Gauge},
@@ -233,6 +237,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
 
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const bgFileInputRef = useRef<HTMLInputElement | null>(null);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [trimSection, setTrimSection] = useState<'edit' | 'transition'>('edit');
   const [musicSection, setMusicSection] = useState<
@@ -248,6 +253,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
     useState<StickerCategory>('social-cta');
   const [watermarkCorner, setWatermarkCorner] =
     useState<WatermarkCorner>('top-right');
+  const [logoCorner, setLogoCorner] = useState<WatermarkCorner>('top-right');
   const [previewingSfx, setPreviewingSfx] = useState<BuiltInSfxKind | null>(
     null
   );
@@ -330,6 +336,14 @@ export function BottomToolDock(props: BottomToolDockProps) {
     const file = event.target.files?.[0];
     if (file) {
       props.onUploadBackgroundReplacement(file);
+      event.target.value = '';
+    }
+  };
+
+  const handleLogoFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (file) {
+      props.onUploadCustomLogo(file, logoCorner);
       event.target.value = '';
     }
   };
@@ -468,6 +482,13 @@ export function BottomToolDock(props: BottomToolDockProps) {
         onChange={handleBgFileChange}
         className="sr-only"
       />
+      <input
+        ref={logoFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleLogoFileChange}
+        className="sr-only"
+      />
 
       {/* Compact Tray Header with Sub-Mode Tabs + Bottom-Right Checkmark (✓ Done) */}
       <div className="h-9 shrink-0 border-b border-zinc-800/80 bg-[#0F1217] px-2.5 flex items-center justify-between gap-2">
@@ -587,16 +608,30 @@ export function BottomToolDock(props: BottomToolDockProps) {
             ))}
         </div>
 
-        {/* Done (✓) Button */}
-        <button
-          type="button"
-          onClick={() => onSelectTool(null)}
-          aria-label="Done"
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold shrink-0 transition-colors"
-        >
-          <Check className="w-3.5 h-3.5" aria-hidden="true" />
-          <span>Done</span>
-        </button>
+        {/* Universal Delete Selected + Done (✓) */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {props.selectedItem !== null && (
+            <button
+              type="button"
+              onClick={props.onDeleteSelected}
+              title={`Delete selected ${props.selectedItem.track}`}
+              aria-label="Delete selected item"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-rose-500/50 bg-rose-600/20 hover:bg-rose-600 text-rose-200 hover:text-white text-[10px] font-semibold transition-colors"
+            >
+              <Trash2 className="w-3 h-3" aria-hidden="true" />
+              <span>Delete</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onSelectTool(null)}
+            aria-label="Done"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold shrink-0 transition-colors"
+          >
+            <Check className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Done</span>
+          </button>
+        </div>
       </div>
 
       {/* Scrollable Tool Controls Content */}
@@ -920,7 +955,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     </div>
 
                     {activeTransitionClip.transitionIn.type !== 'none' && (
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="text-[10px] text-zinc-400 whitespace-nowrap">
                           Duration:{' '}
                           <strong className="font-mono text-zinc-200">
@@ -933,9 +968,15 @@ export function BottomToolDock(props: BottomToolDockProps) {
                         <input
                           type="range"
                           min={0.3}
-                          max={2.5}
+                          max={2.0}
                           step={0.1}
-                          value={activeTransitionClip.transitionIn.duration}
+                          value={Math.min(
+                            2.0,
+                            Math.max(
+                              0.3,
+                              activeTransitionClip.transitionIn.duration
+                            )
+                          )}
                           onChange={(e) =>
                             props.onUpdateClipTransition(
                               activeTransitionClip.id,
@@ -945,8 +986,38 @@ export function BottomToolDock(props: BottomToolDockProps) {
                               }
                             )
                           }
-                          className="w-40 accent-blue-500"
+                          className="w-32 sm:w-40 accent-blue-500"
                         />
+                        {transitionableClips.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              props.onApplyTransitionToAll(
+                                activeTransitionClip.transitionIn
+                              )
+                            }
+                            className="px-2 py-1 rounded border border-blue-500/45 bg-blue-600/20 hover:bg-blue-600/35 text-blue-200 text-[10px] font-semibold whitespace-nowrap"
+                          >
+                            Apply to All Clips
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            props.onUpdateClipTransition(
+                              activeTransitionClip.id,
+                              {
+                                type: 'none',
+                                duration:
+                                  activeTransitionClip.transitionIn.duration,
+                              }
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/45 bg-rose-500/15 hover:bg-rose-600 text-rose-200 hover:text-white text-[10px] font-semibold whitespace-nowrap"
+                        >
+                          <Trash2 className="w-3 h-3" aria-hidden="true" />
+                          <span>Remove Transition</span>
+                        </button>
                       </div>
                     )}
                   </div>
@@ -1119,78 +1190,102 @@ export function BottomToolDock(props: BottomToolDockProps) {
                 </div>
 
                 {props.selectedAudioClip ? (
-                  <div className="rounded-md border border-emerald-500/40 bg-[#0D1015] p-2 grid grid-cols-3 gap-1.5">
-                    <div>
-                      <div className="flex justify-between text-[9px] text-zinc-400">
-                        <span>Clip</span>
-                        <span className="font-mono">
-                          {Math.round(
-                            (props.selectedAudioClip.volume ?? 1) * 100
+                  <div className="rounded-md border border-emerald-500/40 bg-[#0D1015] p-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-medium text-emerald-200 truncate">
+                        {props.selectedAudioClip.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={props.onDeleteSelected}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-rose-500/45 bg-rose-500/15 hover:bg-rose-600 text-rose-200 hover:text-white text-[10px] font-semibold shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Delete Track</span>
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <div>
+                        <div className="flex justify-between text-[9px] text-zinc-400">
+                          <span>Clip</span>
+                          <span className="font-mono">
+                            {Math.round(
+                              (props.selectedAudioClip.volume ?? 1) * 100
+                            )}
+                            %
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={1.5}
+                          step={0.05}
+                          value={props.selectedAudioClip.volume ?? 1}
+                          onChange={(e) =>
+                            props.onUpdateAudioClip(
+                              props.selectedAudioClip!.id,
+                              {
+                                volume: Number(e.target.value),
+                              }
+                            )
+                          }
+                          className="w-full accent-emerald-500"
+                        />
+                      </div>
+                      <div>
+                        <div className="flex justify-between text-[9px] text-zinc-400">
+                          <span>Fade In</span>
+                          <span className="font-mono">
+                            {(props.selectedAudioClip.fadeIn ?? 0).toFixed(1)}s
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.min(
+                            5,
+                            getAudioClipDuration(props.selectedAudioClip)
                           )}
-                          %
-                        </span>
+                          step={0.1}
+                          value={props.selectedAudioClip.fadeIn ?? 0}
+                          onChange={(e) =>
+                            props.onUpdateAudioClip(
+                              props.selectedAudioClip!.id,
+                              {
+                                fadeIn: Number(e.target.value),
+                              }
+                            )
+                          }
+                          className="w-full accent-emerald-500"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={1.5}
-                        step={0.05}
-                        value={props.selectedAudioClip.volume ?? 1}
-                        onChange={(e) =>
-                          props.onUpdateAudioClip(props.selectedAudioClip!.id, {
-                            volume: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-emerald-500"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[9px] text-zinc-400">
-                        <span>Fade In</span>
-                        <span className="font-mono">
-                          {(props.selectedAudioClip.fadeIn ?? 0).toFixed(1)}s
-                        </span>
+                      <div>
+                        <div className="flex justify-between text-[9px] text-zinc-400">
+                          <span>Fade Out</span>
+                          <span className="font-mono">
+                            {(props.selectedAudioClip.fadeOut ?? 0).toFixed(1)}s
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={Math.min(
+                            5,
+                            getAudioClipDuration(props.selectedAudioClip)
+                          )}
+                          step={0.1}
+                          value={props.selectedAudioClip.fadeOut ?? 0}
+                          onChange={(e) =>
+                            props.onUpdateAudioClip(
+                              props.selectedAudioClip!.id,
+                              {
+                                fadeOut: Number(e.target.value),
+                              }
+                            )
+                          }
+                          className="w-full accent-emerald-500"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.min(
-                          5,
-                          getAudioClipDuration(props.selectedAudioClip)
-                        )}
-                        step={0.1}
-                        value={props.selectedAudioClip.fadeIn ?? 0}
-                        onChange={(e) =>
-                          props.onUpdateAudioClip(props.selectedAudioClip!.id, {
-                            fadeIn: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-emerald-500"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex justify-between text-[9px] text-zinc-400">
-                        <span>Fade Out</span>
-                        <span className="font-mono">
-                          {(props.selectedAudioClip.fadeOut ?? 0).toFixed(1)}s
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min={0}
-                        max={Math.min(
-                          5,
-                          getAudioClipDuration(props.selectedAudioClip)
-                        )}
-                        step={0.1}
-                        value={props.selectedAudioClip.fadeOut ?? 0}
-                        onChange={(e) =>
-                          props.onUpdateAudioClip(props.selectedAudioClip!.id, {
-                            fadeOut: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-emerald-500"
-                      />
                     </div>
                   </div>
                 ) : (
@@ -1830,6 +1925,171 @@ export function BottomToolDock(props: BottomToolDockProps) {
           </div>
         )}
 
+        {/* ================= LOGO / CUSTOM WATERMARK ================= */}
+        {activeTool === 'logo' && (() => {
+          const logoLayers = props.overlayLayers.filter(
+            (l) => l.isLogo || l.assetId === 'jit-watermark'
+          );
+          const activeLogo =
+            logoLayers.find((l) => l.id === props.selectedOverlay?.id) ??
+            logoLayers[0] ??
+            null;
+          const cornerOrder: WatermarkCorner[] = [
+            'top-left',
+            'top-right',
+            'bottom-left',
+            'bottom-right',
+            'center',
+          ];
+
+          return (
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <button
+                  type="button"
+                  onClick={() => logoFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>+ Upload Custom Logo</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => props.onAddJitLogoWatermark(logoCorner)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-zinc-700 bg-[#0D1015] hover:border-blue-400 text-zinc-200 text-[11px] font-medium whitespace-nowrap shrink-0"
+                >
+                  <img
+                    src={JIT_LOGO_URL}
+                    alt="JIT"
+                    className="w-4 h-4 rounded bg-white p-0.5 object-contain"
+                  />
+                  <span>+ JIT Logo</span>
+                </button>
+
+                {logoLayers.map((logo) => (
+                  <button
+                    key={logo.id}
+                    type="button"
+                    onClick={() => props.onSelectOverlay(logo.id)}
+                    className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[10px] font-medium max-w-[130px] shrink-0 ${
+                      activeLogo?.id === logo.id
+                        ? 'border-blue-400 bg-blue-600/20 text-blue-100'
+                        : 'border-zinc-800 bg-[#0D1015] text-zinc-300'
+                    }`}
+                  >
+                    <img
+                      src={logo.url}
+                      alt={logo.name}
+                      className="w-4 h-4 rounded object-contain bg-black/40 shrink-0"
+                    />
+                    <span className="truncate">{logo.name}</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <span className="text-[10px] font-medium text-zinc-400 shrink-0">
+                  Place:
+                </span>
+                {cornerOrder.map((corner) => {
+                  const pos = WATERMARK_CORNER_POSITIONS[corner];
+                  const isAtCorner =
+                    activeLogo &&
+                    Math.abs(activeLogo.x - pos.x) < 0.03 &&
+                    Math.abs(activeLogo.y - pos.y) < 0.03;
+                  const active = isAtCorner || (!activeLogo && logoCorner === corner);
+                  return (
+                    <button
+                      key={corner}
+                      type="button"
+                      onClick={() => {
+                        setLogoCorner(corner);
+                        if (activeLogo) {
+                          props.onSelectOverlay(activeLogo.id);
+                          props.onUpdateOverlay(activeLogo.id, {
+                            x: pos.x,
+                            y: pos.y,
+                          });
+                        }
+                      }}
+                      className={`px-2 py-1 rounded border text-[10px] font-medium whitespace-nowrap shrink-0 ${
+                        active
+                          ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                          : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-700'
+                      }`}
+                    >
+                      {pos.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeLogo ? (
+                <div className="flex items-center gap-3 pt-1 border-t border-zinc-800/70">
+                  <div className="flex-1 min-w-[100px]">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Logo Size</span>
+                      <span className="font-mono text-zinc-200">
+                        {Math.round(activeLogo.width * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1}
+                      step={0.02}
+                      value={Math.max(0.1, Math.min(1, activeLogo.width))}
+                      onChange={(e) =>
+                        props.onUpdateOverlay(activeLogo.id, {
+                          width: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
+                  </div>
+
+                  <div className="flex-1 min-w-[110px]">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Opacity (Light / Deep)</span>
+                      <span className="font-mono text-zinc-200">
+                        {Math.round(activeLogo.opacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      value={Math.max(0.1, Math.min(1, activeLogo.opacity))}
+                      onChange={(e) =>
+                        props.onUpdateOverlay(activeLogo.id, {
+                          opacity: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => props.onDeleteOverlay(activeLogo.id)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-rose-500/45 bg-rose-500/15 hover:bg-rose-600 text-rose-200 hover:text-white text-[11px] font-semibold shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Delete Logo</span>
+                  </button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-zinc-400">
+                  Upload any transparent PNG/WebP/JPG logo, drag &amp; resize it
+                  anywhere on the preview canvas, and adjust opacity.
+                </p>
+              )}
+            </div>
+          );
+        })()}
+
         {/* ================= EFFECT ================= */}
         {activeTool === 'effect' && (
           <div className="space-y-2">
@@ -2334,6 +2594,16 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     >
                       <Eraser className="w-3 h-3 inline mr-1" />
                       BG Cut
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        props.onDeleteOverlay(props.selectedOverlay!.id)
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/45 bg-rose-500/15 hover:bg-rose-600 text-rose-200 hover:text-white text-[10px] font-semibold shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                      <span>Delete PIP</span>
                     </button>
                   </div>
                 )}

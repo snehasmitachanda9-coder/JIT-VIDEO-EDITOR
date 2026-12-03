@@ -834,54 +834,6 @@ export default function App() {
     setIsFullPreview((f) => !f);
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullPreview) {
-        setIsFullPreview(false);
-        return;
-      }
-
-      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      const targetEl = e.target as HTMLElement | null;
-      if (targetEl) {
-        const tag = targetEl.tagName;
-        if (
-          tag === 'TEXTAREA' ||
-          tag === 'SELECT' ||
-          targetEl.isContentEditable
-        ) {
-          return;
-        }
-        if (tag === 'INPUT') {
-          const inputType = (targetEl as HTMLInputElement).type;
-          if (
-            inputType !== 'range' &&
-            inputType !== 'checkbox' &&
-            inputType !== 'button' &&
-            inputType !== 'radio'
-          ) {
-            return;
-          }
-        }
-      }
-
-      const key = e.key.toLowerCase();
-      if (key === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          handleRedo();
-        } else {
-          handleUndo();
-        }
-      } else if (key === 'y' && !e.shiftKey) {
-        e.preventDefault();
-        handleRedo();
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullPreview, handleUndo, handleRedo]);
 
   const totalDuration = useMemo(
     () =>
@@ -1523,6 +1475,17 @@ export default function App() {
     []
   );
 
+  const handleApplyTransitionToAll = useCallback(
+    (transition: ClipTransition) => {
+      setVideoClips((prev) =>
+        prev.map((c, idx) =>
+          idx === 0 ? c : {...c, transitionIn: {...transition}}
+        )
+      );
+    },
+    []
+  );
+
   // Overlay PIP Management
   const handleSelectOverlay = useCallback((id: string) => {
     setSelectedItem({track: 'overlay', id});
@@ -1801,6 +1764,7 @@ export default function App() {
         id: makeId('watermark'),
         assetId: 'jit-watermark',
         kind: 'image',
+        isLogo: true,
         name: 'JIT Logo Watermark',
         url: JIT_LOGO_URL,
         thumbnailUrl: JIT_LOGO_URL,
@@ -1817,6 +1781,57 @@ export default function App() {
       };
       setOverlayLayers((prev) => [...prev, newLayer]);
       setSelectedItem({track: 'overlay', id: newLayer.id});
+    },
+    [totalDuration]
+  );
+
+  const handleUploadCustomLogo = useCallback(
+    async (file: File, corner: WatermarkCorner) => {
+      if (!isSupportedImage(file)) {
+        setUploadError('Please upload an image file (PNG, WebP, JPG) for your logo.');
+        return;
+      }
+      setUploadError(null);
+      const objectUrl = URL.createObjectURL(file);
+      urlsRef.current.add(objectUrl);
+
+      let aspectRatio = 1;
+      try {
+        const meta = await extractImageMetadata(objectUrl);
+        if (meta.width > 0 && meta.height > 0) {
+          aspectRatio = meta.width / meta.height;
+        }
+      } catch {
+        aspectRatio = 1;
+      }
+
+      const {x, y} = WATERMARK_CORNER_POSITIONS[corner];
+      const newLayer: OverlayLayerItem = {
+        id: makeId('logo'),
+        assetId: makeId('logo-asset'),
+        kind: 'image',
+        isLogo: true,
+        name: file.name.replace(/\.[^.]+$/, '') || 'Custom Logo',
+        url: objectUrl,
+        thumbnailUrl: objectUrl,
+        sourceDuration: 0,
+        sourceTrimStart: 0,
+        startTime: 0,
+        endTime: Math.max(
+          4,
+          totalDuration > 0 ? Number(totalDuration.toFixed(2)) : 5
+        ),
+        x,
+        y,
+        width: 0.2,
+        aspectRatio,
+        opacity: 0.85,
+        bgRemoval: {...DEFAULT_BG_REMOVAL, replacementType: 'transparent'},
+      };
+
+      setOverlayLayers((prev) => [...prev, newLayer]);
+      setSelectedItem({track: 'overlay', id: newLayer.id});
+      setActiveBottomTool('logo');
     },
     [totalDuration]
   );
@@ -2136,36 +2151,113 @@ export default function App() {
     currentTime,
   ]);
 
+  const handleDeleteSpecificItem = useCallback(
+    (target: NonNullable<SelectedTimelineItem>) => {
+      setIsPlaying(false);
+      if (target.track === 'video') {
+        setVideoClips((prev) => {
+          const filtered = prev.filter((c) => c.id !== target.id);
+          if (filtered.length > 0 && filtered[0].transitionIn.type !== 'none') {
+            filtered[0] = {
+              ...filtered[0],
+              transitionIn: {...DEFAULT_TRANSITION},
+            };
+          }
+          return filtered;
+        });
+      } else if (target.track === 'effect') {
+        setEffectItems((prev) => prev.filter((e) => e.id !== target.id));
+      } else if (target.track === 'overlay') {
+        clearMaskCache(`overlay-${target.id}`);
+        setOverlayLayers((prev) => prev.filter((o) => o.id !== target.id));
+        if (bgTargetKey === target.id) {
+          setBgTargetKey('main');
+        }
+      } else if (target.track === 'audio') {
+        setAudioClips((prev) => prev.filter((c) => c.id !== target.id));
+        if (beatSync?.clipId === target.id) {
+          setBeatSync(null);
+        }
+      } else if (target.track === 'text') {
+        setTextOverlays((prev) => prev.filter((t) => t.id !== target.id));
+      }
+
+      setSelectedItem((prev) =>
+        prev?.track === target.track && prev.id === target.id ? null : prev
+      );
+    },
+    [bgTargetKey, beatSync]
+  );
+
   const handleDeleteSelected = useCallback(() => {
     if (!selectedItem) return;
-    setIsPlaying(false);
-    if (selectedItem.track === 'video') {
-      setVideoClips((prev) => {
-        const filtered = prev.filter((c) => c.id !== selectedItem.id);
-        // Ensure first clip has no incoming transition
-        if (filtered.length > 0 && filtered[0].transitionIn.type !== 'none') {
-          filtered[0] = {...filtered[0], transitionIn: {...DEFAULT_TRANSITION}};
+    handleDeleteSpecificItem(selectedItem);
+  }, [selectedItem, handleDeleteSpecificItem]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullPreview) {
+        setIsFullPreview(false);
+        return;
+      }
+
+      const targetEl = e.target as HTMLElement | null;
+      const isTextInputFocused = (() => {
+        if (!targetEl) return false;
+        const tag = targetEl.tagName;
+        if (
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          targetEl.isContentEditable
+        ) {
+          return true;
         }
-        return filtered;
-      });
-    } else if (selectedItem.track === 'effect') {
-      setEffectItems((prev) => prev.filter((e) => e.id !== selectedItem.id));
-    } else if (selectedItem.track === 'overlay') {
-      clearMaskCache(`overlay-${selectedItem.id}`);
-      setOverlayLayers((prev) => prev.filter((o) => o.id !== selectedItem.id));
-      if (bgTargetKey === selectedItem.id) {
-        setBgTargetKey('main');
+        if (tag === 'INPUT') {
+          const inputType = (targetEl as HTMLInputElement).type;
+          return (
+            inputType !== 'range' &&
+            inputType !== 'checkbox' &&
+            inputType !== 'button' &&
+            inputType !== 'radio'
+          );
+        }
+        return false;
+      })();
+
+      if (isTextInputFocused) return;
+
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        if (selectedItem) {
+          e.preventDefault();
+          handleDeleteSelected();
+        }
+        return;
       }
-    } else if (selectedItem.track === 'audio') {
-      setAudioClips((prev) => prev.filter((c) => c.id !== selectedItem.id));
-      if (beatSync?.clipId === selectedItem.id) {
-        setBeatSync(null);
+
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+      } else if (key === 'y' && !e.shiftKey) {
+        e.preventDefault();
+        handleRedo();
       }
-    } else if (selectedItem.track === 'text') {
-      setTextOverlays((prev) => prev.filter((t) => t.id !== selectedItem.id));
-    }
-    setSelectedItem(null);
-  }, [selectedItem, bgTargetKey, beatSync]);
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullPreview, handleUndo, handleRedo, selectedItem, handleDeleteSelected]);
 
   const handleTrimVideoClip = useCallback(
     (id: string, trimStart: number, trimEnd: number) => {
@@ -2419,6 +2511,9 @@ export default function App() {
         if (target && target.kind !== 'sticker') {
           setBgTargetKey(item.id);
         }
+        if (target?.isLogo || target?.assetId === 'jit-watermark') {
+          setActiveBottomTool('logo');
+        }
       } else if (item?.track === 'video') {
         setBgTargetKey('main');
       } else if (item?.track === 'effect') {
@@ -2458,15 +2553,19 @@ export default function App() {
       onSelectOverlay={(id) => {
         handleSelectOverlay(id);
         const layer = overlayLayers.find((l) => l.id === id);
-        if (layer?.kind === 'sticker' || layer?.assetId === 'jit-watermark') {
+        if (layer?.isLogo || layer?.assetId === 'jit-watermark') {
+          setActiveBottomTool('logo');
+        } else if (layer?.kind === 'sticker') {
           setActiveBottomTool('sticker');
         } else {
           setActiveBottomTool('pip');
         }
       }}
       onUpdateOverlay={handleUpdateOverlay}
+      onDeleteSelectedOverlay={handleDeleteOverlay}
       onSelectTextOverlay={handleSelectTextOverlay}
       onUpdateTextOverlay={handleUpdateTextOverlay}
+      onDeleteSelectedText={handleDeleteTextOverlay}
       onClearSelection={() => setSelectedItem(null)}
       onOpenUpload={() => triggerMediaPicker({mode: 'end'})}
       canvasRef={canvasRef}
@@ -2576,6 +2675,7 @@ export default function App() {
               playbackSpeed={audioSettings.playbackSpeed}
               beatTimes={beatTimes}
               onSelectItem={handleSelectTimelineItem}
+              onDeleteItem={handleDeleteSpecificItem}
               onSeek={(time) => {
                 setIsPlaying(false);
                 setCurrentTime(time);
@@ -2622,6 +2722,7 @@ export default function App() {
               onTrimVideoClip={handleTrimVideoClip}
               onToggleReverseClip={handleToggleReverseClip}
               onUpdateClipTransition={handleUpdateClipTransition}
+              onApplyTransitionToAll={handleApplyTransitionToAll}
               motionTransform={effectiveMotionTransform}
               onUpdateMotionTransform={handleUpdateMotionTransform}
               onResetMotionTransform={handleResetMotionTransform}
@@ -2652,6 +2753,9 @@ export default function App() {
               onAddStickerOverlay={handleAddStickerOverlay}
               onAddJitLogoWatermark={(corner) => {
                 void handleAddJitLogoWatermark(corner);
+              }}
+              onUploadCustomLogo={(file, corner) => {
+                void handleUploadCustomLogo(file, corner);
               }}
               bgTargetKey={bgTargetKey}
               onChangeBgTargetKey={setBgTargetKey}

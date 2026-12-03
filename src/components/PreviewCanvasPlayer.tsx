@@ -7,7 +7,7 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import {Plus} from 'lucide-react';
+import {Plus, Trash2} from 'lucide-react';
 import type {
   AspectRatioPreset,
   AudioSettings,
@@ -64,8 +64,10 @@ interface PreviewCanvasPlayerProps {
   onPlayStateChange: (playing: boolean) => void;
   onSelectOverlay: (id: string) => void;
   onUpdateOverlay: (id: string, patch: Partial<OverlayLayerItem>) => void;
+  onDeleteSelectedOverlay?: (id: string) => void;
   onSelectTextOverlay: (id: string) => void;
   onUpdateTextOverlay: (id: string, patch: Partial<TextOverlayItem>) => void;
+  onDeleteSelectedText?: (id: string) => void;
   onClearSelection?: () => void;
   onOpenUpload: () => void;
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -165,8 +167,10 @@ export function PreviewCanvasPlayer({
   onPlayStateChange,
   onSelectOverlay,
   onUpdateOverlay,
+  onDeleteSelectedOverlay,
   onSelectTextOverlay,
   onUpdateTextOverlay,
+  onDeleteSelectedText,
   onClearSelection,
   onOpenUpload,
   canvasRef,
@@ -204,6 +208,18 @@ export function PreviewCanvasPlayer({
   const pinchStateRef = useRef<PinchState | null>(null);
 
   const [renderTick, setRenderTick] = useState(0);
+  const [floatingDeleteBadge, setFloatingDeleteBadge] = useState<{
+    id: string;
+    kind: 'overlay' | 'text';
+    x: number;
+    y: number;
+  } | null>(null);
+  const lastFloatingBadgeRef = useRef<{
+    id: string;
+    kind: 'overlay' | 'text';
+    x: number;
+    y: number;
+  } | null>(null);
   const [dpr, setDpr] = useState<number>(() =>
     typeof window !== 'undefined'
       ? Math.min(window.devicePixelRatio || 1, 2)
@@ -725,6 +741,67 @@ export function PreviewCanvasPlayer({
       });
       textBoundsRef.current = result.textBounds;
       overlayBoundsRef.current = result.overlayBounds;
+
+      let nextBadge: {
+        id: string;
+        kind: 'overlay' | 'text';
+        x: number;
+        y: number;
+      } | null = null;
+      if (!isPlaying && !isExporting && !isFullPreview) {
+        if (selectedOverlayId) {
+          const ob = result.overlayBounds.find((b) => b.id === selectedOverlayId);
+          if (ob) {
+            const rawX = ob.left + ob.width / 2;
+            const clampedX = Math.round(
+              Math.max(44, Math.min(stageSize.width - 44, rawX))
+            );
+            const preferTop = ob.top >= 34;
+            const clampedY = Math.round(
+              preferTop
+                ? Math.max(18, ob.top - 16)
+                : Math.min(stageSize.height - 18, ob.top + ob.height + 16)
+            );
+            nextBadge = {
+              id: ob.id,
+              kind: 'overlay',
+              x: clampedX,
+              y: clampedY,
+            };
+          }
+        } else if (selectedTextId) {
+          const tb = result.textBounds.find((b) => b.id === selectedTextId);
+          if (tb) {
+            const rawX = tb.left + tb.width / 2;
+            const clampedX = Math.round(
+              Math.max(44, Math.min(stageSize.width - 44, rawX))
+            );
+            const preferTop = tb.top >= 34;
+            const clampedY = Math.round(
+              preferTop
+                ? Math.max(18, tb.top - 16)
+                : Math.min(stageSize.height - 18, tb.top + tb.height + 16)
+            );
+            nextBadge = {
+              id: tb.id,
+              kind: 'text',
+              x: clampedX,
+              y: clampedY,
+            };
+          }
+        }
+      }
+
+      const prevBadge = lastFloatingBadgeRef.current;
+      const changed =
+        prevBadge?.id !== nextBadge?.id ||
+        prevBadge?.kind !== nextBadge?.kind ||
+        prevBadge?.x !== nextBadge?.x ||
+        prevBadge?.y !== nextBadge?.y;
+      if (changed) {
+        lastFloatingBadgeRef.current = nextBadge;
+        setFloatingDeleteBadge(nextBadge);
+      }
     },
     [
       canvasRef,
@@ -745,6 +822,7 @@ export function PreviewCanvasPlayer({
       selectedTextId,
       isPlaying,
       isExporting,
+      isFullPreview,
     ]
   );
 
@@ -1543,6 +1621,33 @@ export function PreviewCanvasPlayer({
             }}
             className="block touch-none cursor-grab active:cursor-grabbing"
           />
+
+          {!isPlaying &&
+            !isExporting &&
+            !isFullPreview &&
+            floatingDeleteBadge && (
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (floatingDeleteBadge.kind === 'overlay') {
+                    onDeleteSelectedOverlay?.(floatingDeleteBadge.id);
+                  } else {
+                    onDeleteSelectedText?.(floatingDeleteBadge.id);
+                  }
+                }}
+                style={{
+                  left: floatingDeleteBadge.x,
+                  top: floatingDeleteBadge.y,
+                }}
+                aria-label="Delete selected overlay"
+                className="absolute -translate-x-1/2 -translate-y-1/2 z-20 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-semibold shadow-lg ring-1 ring-white/25 transition-colors"
+              >
+                <Trash2 className="w-3 h-3" aria-hidden="true" />
+                <span>Delete</span>
+              </button>
+            )}
 
           {isEmpty && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none">

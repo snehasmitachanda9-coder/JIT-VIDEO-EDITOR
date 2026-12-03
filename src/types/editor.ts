@@ -17,6 +17,7 @@ export type BottomToolId =
   | 'music'
   | 'text'
   | 'sticker'
+  | 'logo'
   | 'effect'
   | 'filter'
   | 'speed'
@@ -239,8 +240,12 @@ export type TransitionType =
   | 'crossfade'
   | 'slide-left'
   | 'slide-right'
+  | 'slide-up'
+  | 'slide-down'
   | 'wipe'
+  | 'wipe-left'
   | 'zoom'
+  | 'zoom-out'
   | 'glitch'
   | 'flash-white'
   | 'flash-black'
@@ -334,6 +339,7 @@ export interface OverlayLayerItem {
   id: string;
   assetId: string;
   kind: 'image' | 'video' | 'sticker';
+  isLogo?: boolean;
   stickerKind?: StickerKind;
   name: string;
   url: string;

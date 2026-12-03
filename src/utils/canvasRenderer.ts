@@ -1828,6 +1828,28 @@ function drawClipTransition(params: {
       ctx.restore();
       break;
     }
+    case 'slide-up': {
+      ctx.save();
+      ctx.translate(0, -easedP * canvasHeight);
+      drawOut();
+      ctx.restore();
+      ctx.save();
+      ctx.translate(0, (1 - easedP) * canvasHeight);
+      drawIn();
+      ctx.restore();
+      break;
+    }
+    case 'slide-down': {
+      ctx.save();
+      ctx.translate(0, easedP * canvasHeight);
+      drawOut();
+      ctx.restore();
+      ctx.save();
+      ctx.translate(0, -(1 - easedP) * canvasHeight);
+      drawIn();
+      ctx.restore();
+      break;
+    }
     case 'wipe': {
       drawOut();
       const wipeX = easedP * canvasWidth;
@@ -1853,6 +1875,30 @@ function drawClipTransition(params: {
       ctx.restore();
       break;
     }
+    case 'wipe-left': {
+      drawOut();
+      const wipeStartX = (1 - easedP) * canvasWidth;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(wipeStartX, 0, canvasWidth - wipeStartX, canvasHeight);
+      ctx.clip();
+      drawIn();
+      ctx.restore();
+      ctx.save();
+      const seamGradL = ctx.createLinearGradient(
+        wipeStartX - 4,
+        0,
+        wipeStartX + 18,
+        0
+      );
+      seamGradL.addColorStop(0, 'rgba(255,255,255,0)');
+      seamGradL.addColorStop(0.15, 'rgba(255,255,255,0.45)');
+      seamGradL.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = seamGradL;
+      ctx.fillRect(wipeStartX - 4, 0, 22, canvasHeight);
+      ctx.restore();
+      break;
+    }
     case 'zoom': {
       const outScale = 1 + 0.45 * easedP;
       ctx.save();
@@ -1864,6 +1910,26 @@ function drawClipTransition(params: {
       ctx.restore();
 
       const inScale = 0.72 + 0.28 * easedP;
+      ctx.save();
+      ctx.globalAlpha = easedP;
+      ctx.translate(canvasWidth / 2, canvasHeight / 2);
+      ctx.scale(inScale, inScale);
+      ctx.translate(-canvasWidth / 2, -canvasHeight / 2);
+      drawIn();
+      ctx.restore();
+      break;
+    }
+    case 'zoom-out': {
+      const outScale = 1 - 0.35 * easedP;
+      ctx.save();
+      ctx.globalAlpha = 1 - easedP;
+      ctx.translate(canvasWidth / 2, canvasHeight / 2);
+      ctx.scale(outScale, outScale);
+      ctx.translate(-canvasWidth / 2, -canvasHeight / 2);
+      drawOut();
+      ctx.restore();
+
+      const inScale = 1.38 - 0.38 * easedP;
       ctx.save();
       ctx.globalAlpha = easedP;
       ctx.translate(canvasWidth / 2, canvasHeight / 2);
@@ -1911,9 +1977,11 @@ function drawClipTransition(params: {
       break;
     }
     case 'spin': {
+      const blurPeak = Math.max(0, 1 - Math.abs(p - 0.5) * 2);
+      const blurPx = Number((blurPeak * 10).toFixed(1));
       if (p < 0.5) {
         const half = p * 2;
-        const rot = half * 0.65;
+        const rot = half * 0.72;
         const sc = 1 + half * 0.45;
         ctx.save();
         ctx.globalAlpha = 1 - half * 0.85;
@@ -1921,11 +1989,14 @@ function drawClipTransition(params: {
         ctx.rotate(rot);
         ctx.scale(sc, sc);
         ctx.translate(-canvasWidth / 2, -canvasHeight / 2);
-        drawOut();
+        drawOut({
+          ...effectiveOutgoingFilters,
+          blur: Math.max(effectiveOutgoingFilters.blur, blurPx),
+        });
         ctx.restore();
       } else {
         const half = (p - 0.5) * 2;
-        const rot = -(1 - half) * 0.65;
+        const rot = -(1 - half) * 0.72;
         const sc = 1.45 - half * 0.45;
         ctx.save();
         ctx.globalAlpha = 0.15 + half * 0.85;
@@ -1933,7 +2004,10 @@ function drawClipTransition(params: {
         ctx.rotate(rot);
         ctx.scale(sc, sc);
         ctx.translate(-canvasWidth / 2, -canvasHeight / 2);
-        drawIn();
+        drawIn({
+          ...effectivePrimaryFilters,
+          blur: Math.max(effectivePrimaryFilters.blur, blurPx),
+        });
         ctx.restore();
       }
       break;
@@ -2533,7 +2607,11 @@ export function renderEditorFrame(params: {
 
   let hasActivePipOverlay = false;
   for (const overlay of overlayLayers) {
-    if (overlay.kind === 'sticker' || overlay.assetId === 'jit-watermark') {
+    const isForegroundBrandOrSticker =
+      overlay.kind === 'sticker' ||
+      Boolean(overlay.isLogo) ||
+      overlay.assetId === 'jit-watermark';
+    if (isForegroundBrandOrSticker) {
       continue;
     }
     if (currentTime < overlay.startTime || currentTime > overlay.endTime) {
@@ -2620,9 +2698,13 @@ export function renderEditorFrame(params: {
     });
   }
 
-  // 3. Stickers & Official JIT Watermark Layers (crisp above VFX & weather)
+  // 3. Stickers, Custom Logos & Official JIT Watermark Layers (crisp above VFX & weather)
   for (const overlay of overlayLayers) {
-    if (overlay.kind !== 'sticker' && overlay.assetId !== 'jit-watermark') {
+    const isForegroundBrandOrSticker =
+      overlay.kind === 'sticker' ||
+      Boolean(overlay.isLogo) ||
+      overlay.assetId === 'jit-watermark';
+    if (!isForegroundBrandOrSticker) {
       continue;
     }
     if (currentTime < overlay.startTime || currentTime > overlay.endTime) {

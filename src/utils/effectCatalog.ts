@@ -10,33 +10,39 @@ import type {
 export const JIT_LOGO_URL = '/assets/aistudio/image_45049bf3.png';
 
 export type WatermarkCorner =
-  | 'top-right'
   | 'top-left'
+  | 'top-right'
+  | 'bottom-left'
   | 'bottom-right'
-  | 'bottom-left';
+  | 'center';
 
 export const WATERMARK_CORNER_POSITIONS: Record<
   WatermarkCorner,
   {label: string; x: number; y: number}
 > = {
-  'top-right': {label: 'Top Right', x: 0.89, y: 0.14},
-  'top-left': {label: 'Top Left', x: 0.11, y: 0.14},
-  'bottom-right': {label: 'Bottom Right', x: 0.89, y: 0.86},
-  'bottom-left': {label: 'Bottom Left', x: 0.11, y: 0.86},
+  'top-left': {label: 'Top-Left', x: 0.11, y: 0.14},
+  'top-right': {label: 'Top-Right', x: 0.89, y: 0.14},
+  'bottom-left': {label: 'Bottom-Left', x: 0.11, y: 0.86},
+  'bottom-right': {label: 'Bottom-Right', x: 0.89, y: 0.86},
+  center: {label: 'Center', x: 0.5, y: 0.5},
 };
 
 export const TRANSITION_OPTIONS: Array<{id: TransitionType; label: string}> = [
   {id: 'none', label: 'None'},
-  {id: 'crossfade', label: 'Cross Dissolve'},
   {id: 'slide-left', label: 'Slide Left'},
   {id: 'slide-right', label: 'Slide Right'},
-  {id: 'wipe', label: 'Wipe'},
-  {id: 'zoom', label: 'Zoom Transition'},
-  {id: 'glitch', label: 'Glitch Transition'},
-  {id: 'flash-white', label: 'Flash (White)'},
-  {id: 'flash-black', label: 'Flash (Black)'},
-  {id: 'spin', label: 'Spin Transition'},
-  {id: 'blur', label: 'Blur Transition'},
+  {id: 'slide-up', label: 'Slide Up'},
+  {id: 'slide-down', label: 'Slide Down'},
+  {id: 'crossfade', label: 'Crossfade / Dissolve'},
+  {id: 'zoom', label: 'Zoom In'},
+  {id: 'zoom-out', label: 'Zoom Out'},
+  {id: 'wipe', label: 'Wipe Right'},
+  {id: 'wipe-left', label: 'Wipe Left'},
+  {id: 'flash-white', label: 'Flash White'},
+  {id: 'spin', label: 'Spin Blur'},
+  {id: 'flash-black', label: 'Flash Black'},
+  {id: 'glitch', label: 'Glitch'},
+  {id: 'blur', label: 'Soft Blur'},
   {id: 'cube-3d', label: '3D Cube'},
 ];
 

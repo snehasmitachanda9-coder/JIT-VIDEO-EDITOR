@@ -8,6 +8,7 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from 'react';
 import {
+  ArrowLeftRight,
   CloudRain,
   Image as ImageIcon,
   Layers,
@@ -16,6 +17,7 @@ import {
   RotateCcw,
   Snowflake,
   Type as TypeIcon,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -45,6 +47,7 @@ interface TimelinePanelProps {
   playbackSpeed: number;
   beatTimes?: number[];
   onSelectItem: (item: SelectedTimelineItem) => void;
+  onDeleteItem: (item: NonNullable<SelectedTimelineItem>) => void;
   onSeek: (time: number) => void;
   onOpenTransitionForClip: (clipId: string) => void;
   onInsertAtIndex: (insertIndex: number) => void;
@@ -196,6 +199,7 @@ export function TimelinePanel({
   playbackSpeed,
   beatTimes = [],
   onSelectItem,
+  onDeleteItem,
   onSeek,
   onOpenTransitionForClip,
   onInsertAtIndex,
@@ -695,9 +699,25 @@ export function TimelinePanel({
                         >
                           <div className="w-0.5 h-3 bg-white/90 rounded-full" />
                         </div>
+
+                        {isSelected && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteItem({track: 'video', id: seg.clip.id});
+                            }}
+                            title="Delete selected clip"
+                            aria-label="Delete selected video clip"
+                            className="absolute top-0.5 right-3 z-20 w-4 h-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow"
+                          >
+                            <X className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
 
-                      {/* Visible Joint Between Split / Adjacent Clips: Transition (|) & Insert (+) */}
+                      {/* Visible Joint Between Split / Adjacent Clips: Transition (⇄) & Insert (+) */}
                       {idx > 0 && (
                         <div
                           style={{
@@ -718,16 +738,19 @@ export function TimelinePanel({
                             title={
                               hasTransition
                                 ? `Transition: ${seg.clip.transitionIn.type} (${seg.clip.transitionIn.duration.toFixed(1)}s)`
-                                : 'Add transition at joint'
+                                : 'Add slide or transition effect'
                             }
-                            aria-label="Edit transition at joint"
-                            className={`w-4 h-5 flex items-center justify-center text-[10px] font-bold transition-colors ${
+                            aria-label="Edit clip transition"
+                            className={`w-5 h-5 flex items-center justify-center text-[10px] font-bold transition-colors ${
                               hasTransition
                                 ? 'bg-blue-600 text-white'
                                 : 'text-zinc-200 hover:bg-zinc-700 hover:text-white'
                             }`}
                           >
-                            |
+                            <ArrowLeftRight
+                              className="w-2.5 h-2.5"
+                              aria-hidden="true"
+                            />
                           </button>
                           <button
                             type="button"
@@ -858,6 +881,22 @@ export function TimelinePanel({
                           }}
                           className="w-2 h-full shrink-0 bg-emerald-500/45 hover:bg-emerald-400 cursor-ew-resize z-10"
                         />
+
+                        {isSelected && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteItem({track: 'audio', id: ac.id});
+                            }}
+                            title="Delete selected audio clip"
+                            aria-label="Delete selected audio clip"
+                            className="absolute top-0.5 right-2.5 z-20 w-4 h-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow"
+                          >
+                            <X className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
                     );
                   })
@@ -940,6 +979,22 @@ export function TimelinePanel({
                             }}
                             className="w-2 h-full shrink-0 bg-sky-500/50 hover:bg-sky-300 cursor-ew-resize"
                           />
+
+                          {isSelected && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteItem({track: 'overlay', id: ov.id});
+                              }}
+                              title="Delete selected overlay"
+                              aria-label="Delete selected overlay layer"
+                              className="absolute top-0.5 right-2.5 z-20 w-4 h-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow"
+                            >
+                              <X className="w-2.5 h-2.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -1002,6 +1057,22 @@ export function TimelinePanel({
                             }}
                             className="w-2 h-full shrink-0 bg-amber-500/50 hover:bg-amber-300 cursor-ew-resize"
                           />
+
+                          {isSelected && (
+                            <button
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteItem({track: 'text', id: txt.id});
+                              }}
+                              title="Delete selected text"
+                              aria-label="Delete selected text overlay"
+                              className="absolute top-0.5 right-2.5 z-20 w-4 h-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow"
+                            >
+                              <X className="w-2.5 h-2.5" aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
                       );
                     })}
@@ -1084,6 +1155,22 @@ export function TimelinePanel({
                           }}
                           className="w-2 h-full shrink-0 bg-violet-500/50 hover:bg-violet-300 cursor-ew-resize"
                         />
+
+                        {isSelected && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteItem({track: 'effect', id: ef.id});
+                            }}
+                            title="Delete selected effect"
+                            aria-label="Delete selected effect"
+                            className="absolute top-0.5 right-2.5 z-20 w-4 h-4 rounded-full bg-rose-600 hover:bg-rose-500 text-white flex items-center justify-center shadow"
+                          >
+                            <X className="w-2.5 h-2.5" aria-hidden="true" />
+                          </button>
+                        )}
                       </div>
                     );
                   })
