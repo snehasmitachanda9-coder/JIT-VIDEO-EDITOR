@@ -24,6 +24,7 @@ import type {
 import {AudioEffectsGraph} from '../utils/audioEffects';
 import {
   ASPECT_RATIO_DIMENSIONS,
+  buildCanvasTextFont,
   isMediaReady,
   renderEditorFrame,
   type MediaSourceElement,
@@ -366,7 +367,7 @@ export function PreviewCanvasPlayer({
     for (const txt of textOverlays) {
       if (txt.fontFamily) {
         void document.fonts
-          .load(`700 48px "${txt.fontFamily}"`)
+          .load(buildCanvasTextFont(txt.fontFamily, 48))
           .then(triggerRedraw)
           .catch(() => {});
       }

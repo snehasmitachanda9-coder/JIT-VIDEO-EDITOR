@@ -168,6 +168,56 @@ export function buildCanvasFilterString(filters: VideoFilters): string {
   return parts.join(' ');
 }
 
+const TEXT_FONT_STACKS: Record<string, string> = {
+  'Times New Roman': `'Times New Roman', 'Liberation Serif', 'Tinos', Times, serif`,
+  Arial: `Arial, 'Liberation Sans', 'Arimo', Helvetica, sans-serif`,
+  Calibri: `Calibri, 'Carlito', 'Segoe UI', sans-serif`,
+  Aptos: `Aptos, 'Inter', 'Segoe UI', sans-serif`,
+  Cambria: `Cambria, 'Caladea', Georgia, serif`,
+  Georgia: `Georgia, 'Noto Serif', serif`,
+  Verdana: `Verdana, 'DejaVu Sans', 'Noto Sans', Geneva, sans-serif`,
+  Tahoma: `Tahoma, 'Noto Sans', Geneva, sans-serif`,
+  'Trebuchet MS': `'Trebuchet MS', 'Noto Sans', sans-serif`,
+  'Courier New': `'Courier New', 'Cousine', Courier, monospace`,
+  'Comic Sans MS': `'Comic Sans MS', 'Comic Neue', cursive`,
+  Impact: `Impact, 'Bebas Neue', sans-serif`,
+  Poppins: `'Poppins', 'Hind Siliguri', sans-serif`,
+  Oswald: `'Oswald', 'Hind Siliguri', sans-serif`,
+  Pacifico: `'Pacifico', 'Galada', cursive`,
+  'Playfair Display': `'Playfair Display', 'Noto Serif Bengali', Georgia, serif`,
+  Montserrat: `'Montserrat', 'Hind Siliguri', sans-serif`,
+  Outfit: `'Outfit', 'Hind Siliguri', sans-serif`,
+  'Hind Siliguri': `'Hind Siliguri', 'Noto Sans Bengali', sans-serif`,
+  'Noto Sans Bengali': `'Noto Sans Bengali', 'Hind Siliguri', sans-serif`,
+  Galada: `'Galada', 'Hind Siliguri', cursive`,
+  'Noto Serif Bengali': `'Noto Serif Bengali', 'Noto Serif', Georgia, serif`,
+  'JetBrains Mono': `'JetBrains Mono', 'Cousine', monospace`,
+  'Bebas Neue': `'Bebas Neue', Impact, sans-serif`,
+};
+
+export function resolveTextFontStack(fontFamily: string): string {
+  return (
+    TEXT_FONT_STACKS[fontFamily] ??
+    `"${fontFamily}", 'Hind Siliguri', 'Plus Jakarta Sans', sans-serif`
+  );
+}
+
+export function buildCanvasTextFont(
+  fontFamily: string,
+  fontSizePx: number
+): string {
+  const weight =
+    fontFamily === 'Bebas Neue' ||
+    fontFamily === 'Pacifico' ||
+    fontFamily === 'Galada' ||
+    fontFamily === 'Impact'
+      ? 400
+      : fontFamily === 'Noto Sans Bengali'
+        ? 800
+        : 700;
+  return `${weight} ${fontSizePx}px ${resolveTextFontStack(fontFamily)}`;
+}
+
 export interface TextOverlayBounds {
   id: string;
   left: number;
@@ -2793,20 +2843,7 @@ export function renderEditorFrame(params: {
     const lines = displayRaw.split('\n');
     const lineHeight = scaledFontSize * 1.25;
 
-    const singleWeightDisplayFonts =
-      overlay.fontFamily === 'Bebas Neue' ||
-      overlay.fontFamily === 'Pacifico' ||
-      overlay.fontFamily === 'Galada';
-    const isSerifFont =
-      overlay.fontFamily === 'Playfair Display' ||
-      overlay.fontFamily === 'Noto Serif Bengali' ||
-      overlay.fontFamily === 'Georgia';
-    const fontWeight = singleWeightDisplayFonts ? 400 : 700;
-    const fontFallback = isSerifFont
-      ? `"Noto Serif Bengali", Georgia, serif`
-      : `"Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
-
-    ctx.font = `${fontWeight} ${scaledFontSize}px "${overlay.fontFamily}", ${fontFallback}`;
+    ctx.font = buildCanvasTextFont(overlay.fontFamily, scaledFontSize);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 

@@ -2765,9 +2765,11 @@ export default function App() {
           {/* Bottom 20%: Docked Icon Toolbar & Sub-Option Tray */}
           <div
             className={`${
-              activeBottomTool
-                ? 'flex-[26] min-h-[136px] max-h-[240px]'
-                : 'flex-[20] min-h-[80px] max-h-[112px]'
+              activeBottomTool === 'text'
+                ? 'flex-[34] min-h-[160px] max-h-[38vh]'
+                : activeBottomTool
+                  ? 'flex-[26] min-h-[136px] max-h-[240px]'
+                  : 'flex-[20] min-h-[80px] max-h-[112px]'
             } flex flex-col overflow-hidden transition-all duration-150`}
           >
             <BottomToolDock

@@ -76,7 +76,10 @@ import {
   type Effect34Subgroup,
   type WatermarkCorner,
 } from '../utils/effectCatalog';
-import {ASPECT_RATIO_DIMENSIONS} from '../utils/canvasRenderer';
+import {
+  ASPECT_RATIO_DIMENSIONS,
+  resolveTextFontStack,
+} from '../utils/canvasRenderer';
 import {formatTime} from '../utils/formatTime';
 import {BUILT_IN_SFX_LIST, playSfxPreview} from '../utils/soundEffects';
 import {
@@ -213,16 +216,27 @@ const FILTER_PRESETS: Array<{
 ];
 
 const FONT_OPTIONS = [
-  {label: 'Modern Sans', value: 'Poppins', sample: 'Abc'},
-  {label: 'Bold Impact', value: 'Bebas Neue', sample: 'BOLD'},
-  {label: 'Classic Serif', value: 'Playfair Display', sample: 'Serif'},
-  {label: 'Handwritten Script', value: 'Pacifico', sample: 'Script'},
+  {label: 'Times New Roman', value: 'Times New Roman', sample: 'Times Serif'},
+  {label: 'Arial', value: 'Arial', sample: 'Arial Sans'},
+  {label: 'Calibri', value: 'Calibri', sample: 'Calibri'},
+  {label: 'Aptos', value: 'Aptos', sample: 'Aptos'},
+  {label: 'Cambria', value: 'Cambria', sample: 'Cambria'},
+  {label: 'Georgia', value: 'Georgia', sample: 'Georgia'},
+  {label: 'Verdana', value: 'Verdana', sample: 'Verdana'},
+  {label: 'Tahoma', value: 'Tahoma', sample: 'Tahoma'},
+  {label: 'Trebuchet MS', value: 'Trebuchet MS', sample: 'Trebuchet'},
+  {label: 'Courier New', value: 'Courier New', sample: 'Courier'},
+  {label: 'Comic Sans MS', value: 'Comic Sans MS', sample: 'Comic'},
+  {label: 'Impact', value: 'Impact', sample: 'IMPACT'},
+  {label: 'Modern Sans', value: 'Poppins', sample: 'Modern'},
   {label: 'Cine Title', value: 'Oswald', sample: 'CINE'},
-  {label: 'Clean Pro', value: 'Montserrat', sample: 'Clean'},
-  {label: 'Studio Sans', value: 'Outfit', sample: 'Studio'},
-  {label: 'Bangla Clean', value: 'Hind Siliguri', sample: 'বাংলা'},
-  {label: 'Bangla Stylish', value: 'Galada', sample: 'বাংলা'},
-  {label: 'Bangla Classic', value: 'Noto Serif Bengali', sample: 'বাংলা'},
+  {label: 'Handwritten Script', value: 'Pacifico', sample: 'Script'},
+  {label: 'Classic Serif', value: 'Playfair Display', sample: 'Playfair'},
+  {label: 'Clean Pro', value: 'Montserrat', sample: 'Clean Pro'},
+  {label: 'Bangla Clean', value: 'Hind Siliguri', sample: 'বাংলা ক্লিন'},
+  {label: 'Bangla Bold', value: 'Noto Sans Bengali', sample: 'বাংলা বোল্ড'},
+  {label: 'Bangla Stylish', value: 'Galada', sample: 'বাংলা স্টাইল'},
+  {label: 'Bangla Classic', value: 'Noto Serif Bengali', sample: 'বাংলা ক্লাসিক'},
   {label: 'Mono Code', value: 'JetBrains Mono', sample: '01:24'},
 ];
 
@@ -1567,7 +1581,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
 
         {/* ================= TEXT ================= */}
         {activeTool === 'text' && (
-          <div className="space-y-2">
+          <div className="space-y-2 overflow-y-auto max-h-[38vh] pb-20">
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               <button
                 type="button"
@@ -1682,6 +1696,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                     {FONT_OPTIONS.map((f) => {
                       const activeFont = selectedText.fontFamily === f.value;
+                      const previewStack = resolveTextFontStack(f.value);
                       return (
                         <button
                           key={f.value}
@@ -1691,19 +1706,22 @@ export function BottomToolDock(props: BottomToolDockProps) {
                               fontFamily: f.value,
                             })
                           }
-                          className={`shrink-0 px-2.5 py-1 rounded-md border text-center transition-colors ${
+                          className={`shrink-0 px-2.5 py-1.5 rounded-md border text-center transition-colors ${
                             activeFont
                               ? 'border-blue-500 bg-blue-600/20 text-white'
                               : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-600'
                           }`}
                         >
                           <div
-                            style={{fontFamily: `"${f.value}", sans-serif`}}
-                            className="text-xs font-semibold leading-tight"
+                            style={{fontFamily: previewStack}}
+                            className="text-xs font-bold leading-tight whitespace-nowrap"
                           >
                             {f.sample}
                           </div>
-                          <div className="text-[9px] text-zinc-400 whitespace-nowrap mt-0.5">
+                          <div
+                            style={{fontFamily: previewStack}}
+                            className="text-[9px] text-zinc-300 whitespace-nowrap mt-0.5"
+                          >
                             {f.label}
                           </div>
                         </button>
