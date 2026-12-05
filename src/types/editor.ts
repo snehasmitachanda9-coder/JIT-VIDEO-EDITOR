@@ -340,6 +340,7 @@ export interface OverlayLayerItem {
   assetId: string;
   kind: 'image' | 'video' | 'sticker';
   isLogo?: boolean;
+  isCustomSticker?: boolean;
   stickerKind?: StickerKind;
   name: string;
   url: string;
@@ -351,6 +352,8 @@ export interface OverlayLayerItem {
   x: number; // Normalized 0..1 center X on canvas
   y: number; // Normalized 0..1 center Y on canvas
   width: number; // Normalized 0..1 fraction of canvas width
+  baseWidth?: number; // Default normalized width corresponding to scale = 1.0
+  scale?: number; // Scale multiplier (e.g., 1.0 = 100%, range 0.3..2.5)
   aspectRatio: number; // Natural width / height
   rotation?: number; // Degrees (-180..180)
   opacity: number; // 0..1
@@ -381,10 +384,15 @@ export interface TextOverlayItem {
   x: number; // Normalized 0..1 center X on canvas
   y: number; // Normalized 0..1 center Y on canvas
   fontFamily: string;
-  fontSize: number;
+  fontSize: number; // 14..140 px
   color: string;
+  opacity?: number; // 0.1..1 (10% faint/light to 100% deep/solid)
   backgroundColor: string;
+  backgroundOpacity?: number; // 0..1 (0% transparent to 100% solid)
   hasBackground: boolean;
+  hasOutline?: boolean;
+  outlineColor?: string;
+  hasShadow?: boolean;
   rotation?: number; // Degrees (-180..180)
   startTime: number;
   endTime: number;

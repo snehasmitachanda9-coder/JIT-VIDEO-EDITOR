@@ -1735,8 +1735,10 @@ export default function App() {
         startTime: start,
         endTime: Math.max(start + 0.5, end),
         x: 0.5,
-        y: 0.44,
+        y: 0.5,
         width: def.defaultWidth,
+        baseWidth: def.defaultWidth,
+        scale: 1.0,
         aspectRatio: def.aspectRatio,
         opacity: 1,
         animation: def.animated ? 'pop' : 'none',
@@ -1744,6 +1746,67 @@ export default function App() {
       };
       setOverlayLayers((prev) => [...prev, newLayer]);
       setSelectedItem({track: 'overlay', id: newLayer.id});
+      setActiveBottomTool('sticker');
+    },
+    [currentTime, totalDuration]
+  );
+
+  const handleUploadCustomSticker = useCallback(
+    async (file: File) => {
+      if (!isSupportedImage(file)) {
+        setUploadError(
+          'Please upload an image file (PNG, WebP, JPG, GIF) as a custom sticker.'
+        );
+        return;
+      }
+      setUploadError(null);
+      const objectUrl = URL.createObjectURL(file);
+      urlsRef.current.add(objectUrl);
+
+      let aspectRatio = 1;
+      try {
+        const meta = await extractImageMetadata(objectUrl);
+        if (meta.width > 0 && meta.height > 0) {
+          aspectRatio = meta.width / meta.height;
+        }
+      } catch {
+        aspectRatio = 1;
+      }
+
+      const start = Math.max(0, Number(currentTime.toFixed(2)));
+      const defaultDur = 3;
+      const end =
+        totalDuration > start + 0.5
+          ? Math.min(totalDuration, start + defaultDur)
+          : start + defaultDur;
+      const defaultWidth = 0.26;
+
+      const newLayer: OverlayLayerItem = {
+        id: makeId('sticker-custom'),
+        assetId: makeId('sticker-asset'),
+        kind: 'image',
+        isCustomSticker: true,
+        name: file.name.replace(/\.[^.]+$/, '') || 'Custom Sticker',
+        url: objectUrl,
+        thumbnailUrl: objectUrl,
+        sourceDuration: 0,
+        sourceTrimStart: 0,
+        startTime: start,
+        endTime: Math.max(start + 0.5, end),
+        x: 0.5,
+        y: 0.5,
+        width: defaultWidth,
+        baseWidth: defaultWidth,
+        scale: 1.0,
+        aspectRatio,
+        opacity: 1,
+        animation: 'pop',
+        bgRemoval: {...DEFAULT_BG_REMOVAL, replacementType: 'transparent'},
+      };
+
+      setOverlayLayers((prev) => [...prev, newLayer]);
+      setSelectedItem({track: 'overlay', id: newLayer.id});
+      setActiveBottomTool('sticker');
     },
     [currentTime, totalDuration]
   );
@@ -1875,11 +1938,15 @@ export default function App() {
       text: 'Your Title Here',
       x: 0.5,
       y: 0.5,
-      fontFamily: 'Plus Jakarta Sans',
+      fontFamily: 'Poppins',
       fontSize: 42,
       color: '#FFFFFF',
+      opacity: 1,
       backgroundColor: '#000000',
+      backgroundOpacity: 0.85,
       hasBackground: true,
+      hasOutline: false,
+      hasShadow: true,
       startTime: start,
       endTime: Math.max(start + 0.5, end),
     };
@@ -2508,11 +2575,13 @@ export default function App() {
       setSelectedItem(item);
       if (item?.track === 'overlay') {
         const target = overlayLayers.find((o) => o.id === item.id);
-        if (target && target.kind !== 'sticker') {
+        if (target && target.kind !== 'sticker' && !target.isCustomSticker) {
           setBgTargetKey(item.id);
         }
         if (target?.isLogo || target?.assetId === 'jit-watermark') {
           setActiveBottomTool('logo');
+        } else if (target?.kind === 'sticker' || target?.isCustomSticker) {
+          setActiveBottomTool('sticker');
         }
       } else if (item?.track === 'video') {
         setBgTargetKey('main');
@@ -2555,7 +2624,7 @@ export default function App() {
         const layer = overlayLayers.find((l) => l.id === id);
         if (layer?.isLogo || layer?.assetId === 'jit-watermark') {
           setActiveBottomTool('logo');
-        } else if (layer?.kind === 'sticker') {
+        } else if (layer?.kind === 'sticker' || layer?.isCustomSticker) {
           setActiveBottomTool('sticker');
         } else {
           setActiveBottomTool('pip');
@@ -2751,6 +2820,9 @@ export default function App() {
               onUpdateOverlay={handleUpdateOverlay}
               onDeleteOverlay={handleDeleteOverlay}
               onAddStickerOverlay={handleAddStickerOverlay}
+              onUploadCustomSticker={(file) => {
+                void handleUploadCustomSticker(file);
+              }}
               onAddJitLogoWatermark={(corner) => {
                 void handleAddJitLogoWatermark(corner);
               }}

@@ -21,6 +21,30 @@ export const STICKER_CATEGORY_TABS: Array<{
   {id: 'badges-arrows', label: 'Badges & Arrows'},
 ];
 
+function normalizeStickerSvg(svg: string): {
+  svg: string;
+  viewWidth: number;
+  viewHeight: number;
+} {
+  const vbMatch = svg.match(/viewBox=["']0\s+0\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)["']/i);
+  const viewWidth = vbMatch ? Number(vbMatch[1]) : 160;
+  const viewHeight = vbMatch ? Number(vbMatch[2]) : 100;
+  let normalized = svg.replace(
+    /<svg\b([^>]*)>/i,
+    (full, attrs: string) => {
+      if (/\bwidth\s*=/.test(attrs) && /\bheight\s*=/.test(attrs)) {
+        return full;
+      }
+      return `<svg${attrs} width="${viewWidth}" height="${viewHeight}">`;
+    }
+  );
+  normalized = normalized.replace(
+    /Plus Jakarta Sans,\s*Arial,\s*sans-serif/g,
+    'system-ui, -apple-system, Segoe UI, Arial, sans-serif'
+  );
+  return {svg: normalized, viewWidth, viewHeight};
+}
+
 function encodeSvgDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
@@ -738,12 +762,111 @@ const RAW_STICKERS: Array<Omit<StickerDefinition, 'dataUrl'>> = [
   },
 ];
 
-export const STICKER_CATALOG: StickerDefinition[] = RAW_STICKERS.map((s) => ({
-  ...s,
-  dataUrl: encodeSvgDataUrl(s.svg),
-}));
+export const STICKER_CATALOG: StickerDefinition[] = RAW_STICKERS.map((s) => {
+  const {svg} = normalizeStickerSvg(s.svg);
+  return {
+    ...s,
+    svg,
+    dataUrl: encodeSvgDataUrl(svg),
+  };
+});
 
 const stickerImageCache = new Map<StickerKind, HTMLImageElement>();
+const stickerCanvasCache = new Map<StickerKind, HTMLCanvasElement>();
+const stickerListeners = new Map<StickerKind, Set<() => void>>();
+
+function notifyStickerLoaded(kind: StickerKind) {
+  const set = stickerListeners.get(kind);
+  if (!set) return;
+  set.forEach((cb) => cb());
+  set.clear();
+}
+
+function registerStickerListener(kind: StickerKind, cb?: () => void) {
+  if (!cb) return;
+  let set = stickerListeners.get(kind);
+  if (!set) {
+    set = new Set();
+    stickerListeners.set(kind, set);
+  }
+  set.add(cb);
+}
+
+function drawFallbackStickerBadge(
+  canvas: HTMLCanvasElement,
+  def: StickerDefinition
+) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const pad = Math.max(6, Math.round(Math.min(w, h) * 0.08));
+  const bw = w - pad * 2;
+  const bh = h - pad * 2;
+  const radius = Math.min(bw, bh) * 0.35;
+
+  ctx.save();
+  ctx.fillStyle = '#18181B';
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = Math.max(3, Math.round(Math.min(w, h) * 0.04));
+  ctx.beginPath();
+  ctx.moveTo(pad + radius, pad);
+  ctx.arcTo(pad + bw, pad, pad + bw, pad + bh, radius);
+  ctx.arcTo(pad + bw, pad + bh, pad, pad + bh, radius);
+  ctx.arcTo(pad, pad + bh, pad, pad, radius);
+  ctx.arcTo(pad, pad, pad + bw, pad, radius);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  const fontSize = Math.max(18, Math.round(bh * 0.42));
+  ctx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(def.label, w / 2, h / 2, bw - pad * 1.5);
+  ctx.restore();
+}
+
+function rasterizeStickerToCanvas(
+  kind: StickerKind,
+  img: HTMLImageElement
+): HTMLCanvasElement {
+  const def = getStickerDefinition(kind);
+  const {viewWidth, viewHeight} = normalizeStickerSvg(def.svg);
+  const scale = Math.max(
+    3,
+    Math.ceil(120 / Math.max(1, Math.min(viewWidth, viewHeight)))
+  );
+  const targetW = Math.max(48, Math.round(viewWidth * scale));
+  const targetH = Math.max(48, Math.round(viewHeight * scale));
+
+  let canvas = stickerCanvasCache.get(kind);
+  if (!canvas) {
+    canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    stickerCanvasCache.set(kind, canvas);
+  } else if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.clearRect(0, 0, targetW, targetH);
+    if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+    } else {
+      drawFallbackStickerBadge(canvas, def);
+    }
+  }
+  return canvas;
+}
 
 export function getStickersByCategory(
   category: StickerCategory
@@ -760,33 +883,70 @@ export function getStickerDefinition(kind: StickerKind): StickerDefinition {
 export function getStickerImageElement(
   kind: StickerKind,
   onLoaded?: () => void
-): HTMLImageElement {
-  const existing = stickerImageCache.get(kind);
-  if (existing) {
-    return existing;
+): HTMLCanvasElement {
+  const cachedCanvas = stickerCanvasCache.get(kind);
+  const existingImg = stickerImageCache.get(kind);
+
+  if (existingImg && existingImg.complete && existingImg.naturalWidth > 0) {
+    if (cachedCanvas && cachedCanvas.dataset.svgReady === '1') {
+      return cachedCanvas;
+    }
+    const readyCanvas = rasterizeStickerToCanvas(kind, existingImg);
+    readyCanvas.dataset.svgReady = '1';
+    return readyCanvas;
   }
-  const def = getStickerDefinition(kind);
-  const img = new Image();
-  if (onLoaded) {
-    img.onload = onLoaded;
+
+  registerStickerListener(kind, onLoaded);
+
+  if (!existingImg) {
+    const def = getStickerDefinition(kind);
+    const img = new Image();
+    const fallbackCanvas = rasterizeStickerToCanvas(kind, img);
+    img.onload = () => {
+      const readyCanvas = rasterizeStickerToCanvas(kind, img);
+      readyCanvas.dataset.svgReady = '1';
+      notifyStickerLoaded(kind);
+    };
+    img.onerror = () => {
+      notifyStickerLoaded(kind);
+    };
+    img.src = def.dataUrl;
+    stickerImageCache.set(kind, img);
+    return fallbackCanvas;
   }
-  img.src = def.dataUrl;
-  stickerImageCache.set(kind, img);
-  return img;
+
+  return cachedCanvas ?? rasterizeStickerToCanvas(kind, existingImg);
 }
 
 export function preloadStickerImage(
   kind: StickerKind
-): Promise<HTMLImageElement> {
-  const existing = stickerImageCache.get(kind);
-  if (existing && existing.complete && existing.naturalWidth > 0) {
-    return Promise.resolve(existing);
+): Promise<HTMLCanvasElement> {
+  const existingCanvas = stickerCanvasCache.get(kind);
+  const existingImg = stickerImageCache.get(kind);
+  if (
+    existingImg &&
+    existingImg.complete &&
+    existingImg.naturalWidth > 0 &&
+    existingCanvas?.dataset.svgReady === '1'
+  ) {
+    return Promise.resolve(existingCanvas);
   }
   return new Promise((resolve) => {
     const def = getStickerDefinition(kind);
-    const img = existing ?? new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(img);
+    const img = existingImg ?? new Image();
+    const finish = () => {
+      const canvas = rasterizeStickerToCanvas(kind, img);
+      canvas.dataset.svgReady =
+        img.complete && img.naturalWidth > 0 ? '1' : '0';
+      notifyStickerLoaded(kind);
+      resolve(canvas);
+    };
+    if (img.complete && img.naturalWidth > 0) {
+      finish();
+      return;
+    }
+    img.addEventListener('load', finish, {once: true});
+    img.addEventListener('error', finish, {once: true});
     if (!img.src) img.src = def.dataUrl;
     stickerImageCache.set(kind, img);
   });

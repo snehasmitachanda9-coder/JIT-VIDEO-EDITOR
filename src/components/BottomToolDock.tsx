@@ -6,6 +6,7 @@ import {
   CloudRain,
   CloudSnow,
   Copy,
+  Crosshair,
   Eraser,
   Film,
   FlipHorizontal,
@@ -13,6 +14,7 @@ import {
   Gauge,
   Image as ImageIcon,
   Layers,
+  Minus,
   Music,
   Play,
   Plus,
@@ -74,9 +76,11 @@ import {
   type Effect34Subgroup,
   type WatermarkCorner,
 } from '../utils/effectCatalog';
+import {ASPECT_RATIO_DIMENSIONS} from '../utils/canvasRenderer';
 import {formatTime} from '../utils/formatTime';
 import {BUILT_IN_SFX_LIST, playSfxPreview} from '../utils/soundEffects';
 import {
+  getStickerDefinition,
   getStickersByCategory,
   STICKER_CATEGORY_TABS,
 } from '../utils/stickerRenderer';
@@ -132,6 +136,7 @@ interface BottomToolDockProps {
   onUpdateOverlay: (id: string, patch: Partial<OverlayLayerItem>) => void;
   onDeleteOverlay: (id: string) => void;
   onAddStickerOverlay: (kind: StickerKind) => void;
+  onUploadCustomSticker: (file: File) => void;
   onAddJitLogoWatermark: (corner: WatermarkCorner) => void;
   onUploadCustomLogo: (file: File, corner: WatermarkCorner) => void;
   bgTargetKey: string;
@@ -208,11 +213,17 @@ const FILTER_PRESETS: Array<{
 ];
 
 const FONT_OPTIONS = [
-  {label: 'Plus Jakarta Sans', value: 'Plus Jakarta Sans'},
-  {label: 'Outfit', value: 'Outfit'},
-  {label: 'JetBrains Mono', value: 'JetBrains Mono'},
-  {label: 'Georgia', value: 'Georgia'},
-  {label: 'Impact', value: 'Impact'},
+  {label: 'Modern Sans', value: 'Poppins', sample: 'Abc'},
+  {label: 'Bold Impact', value: 'Bebas Neue', sample: 'BOLD'},
+  {label: 'Classic Serif', value: 'Playfair Display', sample: 'Serif'},
+  {label: 'Handwritten Script', value: 'Pacifico', sample: 'Script'},
+  {label: 'Cine Title', value: 'Oswald', sample: 'CINE'},
+  {label: 'Clean Pro', value: 'Montserrat', sample: 'Clean'},
+  {label: 'Studio Sans', value: 'Outfit', sample: 'Studio'},
+  {label: 'Bangla Clean', value: 'Hind Siliguri', sample: 'বাংলা'},
+  {label: 'Bangla Stylish', value: 'Galada', sample: 'বাংলা'},
+  {label: 'Bangla Classic', value: 'Noto Serif Bengali', sample: 'বাংলা'},
+  {label: 'Mono Code', value: 'JetBrains Mono', sample: '01:24'},
 ];
 
 const TEXT_COLORS = [
@@ -221,6 +232,8 @@ const TEXT_COLORS = [
   '#38BDF8',
   '#F87171',
   '#4ADE80',
+  '#F472B6',
+  '#FB923C',
   '#09090B',
 ];
 
@@ -238,6 +251,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const bgFileInputRef = useRef<HTMLInputElement | null>(null);
   const logoFileInputRef = useRef<HTMLInputElement | null>(null);
+  const stickerFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [trimSection, setTrimSection] = useState<'edit' | 'transition'>('edit');
   const [musicSection, setMusicSection] = useState<
@@ -488,6 +502,20 @@ export function BottomToolDock(props: BottomToolDockProps) {
         accept="image/*"
         onChange={handleLogoFileChange}
         className="sr-only"
+      />
+      <input
+        ref={stickerFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={(event: ChangeEvent<HTMLInputElement>) => {
+          const file = event.target.files?.[0];
+          if (file) {
+            props.onUploadCustomSticker(file);
+            event.target.value = '';
+          }
+        }}
+        className="sr-only"
+        aria-label="Upload custom sticker image"
       />
 
       {/* Compact Tray Header with Sub-Mode Tabs + Bottom-Right Checkmark (✓ Done) */}
@@ -1568,7 +1596,8 @@ export function BottomToolDock(props: BottomToolDockProps) {
 
             {selectedText ? (
               <div className="space-y-2">
-                <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+                {/* Text Input + Outline / Shadow / BG Box / Delete */}
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                   <input
                     type="text"
                     value={selectedText.text}
@@ -1577,28 +1606,115 @@ export function BottomToolDock(props: BottomToolDockProps) {
                         text: e.target.value,
                       })
                     }
-                    placeholder="Type overlay text..."
+                    placeholder="Type English or বাংলা text..."
                     className="flex-1 min-w-[130px] rounded border border-zinc-700 bg-[#0B0D10] px-2 py-1 text-xs text-zinc-100 focus:outline-none focus:border-blue-500"
                   />
 
-                  <select
-                    aria-label="Text font"
-                    value={selectedText.fontFamily}
-                    onChange={(e) =>
+                  <button
+                    type="button"
+                    onClick={() =>
                       props.onUpdateTextOverlay(selectedText.id, {
-                        fontFamily: e.target.value,
+                        hasOutline: !selectedText.hasOutline,
                       })
                     }
-                    className="rounded border border-zinc-700 bg-[#0B0D10] px-1.5 py-1 text-[11px] text-zinc-100"
+                    className={`shrink-0 px-2 py-1 rounded border text-[10px] font-medium whitespace-nowrap ${
+                      selectedText.hasOutline
+                        ? 'border-sky-500 bg-sky-500/20 text-sky-200'
+                        : 'border-zinc-700 bg-[#0D1015] text-zinc-400'
+                    }`}
                   >
-                    {FONT_OPTIONS.map((f) => (
-                      <option key={f.value} value={f.value}>
-                        {f.label}
-                      </option>
-                    ))}
-                  </select>
+                    Outline
+                  </button>
 
-                  <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateTextOverlay(selectedText.id, {
+                        hasShadow: !(
+                          selectedText.hasShadow ?? !selectedText.hasBackground
+                        ),
+                      })
+                    }
+                    className={`shrink-0 px-2 py-1 rounded border text-[10px] font-medium whitespace-nowrap ${
+                      (selectedText.hasShadow ?? !selectedText.hasBackground)
+                        ? 'border-sky-500 bg-sky-500/20 text-sky-200'
+                        : 'border-zinc-700 bg-[#0D1015] text-zinc-400'
+                    }`}
+                  >
+                    Shadow
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      props.onUpdateTextOverlay(selectedText.id, {
+                        hasBackground: !selectedText.hasBackground,
+                      })
+                    }
+                    className={`shrink-0 px-2 py-1 rounded border text-[10px] font-medium whitespace-nowrap ${
+                      selectedText.hasBackground
+                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                        : 'border-zinc-700 bg-[#0D1015] text-zinc-400'
+                    }`}
+                  >
+                    BG Box
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => props.onDeleteTextOverlay(selectedText.id)}
+                    aria-label="Delete text layer"
+                    className="shrink-0 p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300 hover:border-rose-500/40"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {/* Live Multi-Style English & Bangla Font Picker */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span>Font Style (English &amp; বাংলা)</span>
+                    <span className="font-mono text-zinc-300">
+                      {FONT_OPTIONS.find((f) => f.value === selectedText.fontFamily)
+                        ?.label ?? selectedText.fontFamily}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {FONT_OPTIONS.map((f) => {
+                      const activeFont = selectedText.fontFamily === f.value;
+                      return (
+                        <button
+                          key={f.value}
+                          type="button"
+                          onClick={() =>
+                            props.onUpdateTextOverlay(selectedText.id, {
+                              fontFamily: f.value,
+                            })
+                          }
+                          className={`shrink-0 px-2.5 py-1 rounded-md border text-center transition-colors ${
+                            activeFont
+                              ? 'border-blue-500 bg-blue-600/20 text-white'
+                              : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-600'
+                          }`}
+                        >
+                          <div
+                            style={{fontFamily: `"${f.value}", sans-serif`}}
+                            className="text-xs font-semibold leading-tight"
+                          >
+                            {f.sample}
+                          </div>
+                          <div className="text-[9px] text-zinc-400 whitespace-nowrap mt-0.5">
+                            {f.label}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Color Picker + Text Opacity (Deep / Light) + BG Box Opacity */}
+                <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pt-0.5">
+                  <div className="shrink-0 flex items-center gap-1">
                     {TEXT_COLORS.map((hex) => (
                       <button
                         key={hex}
@@ -1617,56 +1733,127 @@ export function BottomToolDock(props: BottomToolDockProps) {
                         }`}
                       />
                     ))}
+                    <label
+                      title="Custom text color"
+                      className="w-5 h-5 rounded border border-zinc-600 bg-gradient-to-tr from-rose-500 via-amber-400 to-sky-500 cursor-pointer flex items-center justify-center overflow-hidden"
+                    >
+                      <input
+                        type="color"
+                        aria-label="Custom text color"
+                        value={selectedText.color}
+                        onChange={(e) =>
+                          props.onUpdateTextOverlay(selectedText.id, {
+                            color: e.target.value,
+                          })
+                        }
+                        className="opacity-0 w-full h-full cursor-pointer"
+                      />
+                    </label>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      props.onUpdateTextOverlay(selectedText.id, {
-                        hasBackground: !selectedText.hasBackground,
-                      })
-                    }
-                    className={`px-2 py-1 rounded border text-[10px] font-medium ${
-                      selectedText.hasBackground
-                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                        : 'border-zinc-700 bg-[#0D1015] text-zinc-400'
-                    }`}
-                  >
-                    BG Box
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => props.onDeleteTextOverlay(selectedText.id)}
-                    aria-label="Delete text layer"
-                    className="p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300 hover:border-rose-500/40"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
+                  <div className="shrink-0 w-[124px]">
                     <div className="flex justify-between text-[10px] text-zinc-400">
-                      <span>Size</span>
+                      <span>Text Opacity</span>
                       <span className="font-mono text-zinc-200">
-                        {selectedText.fontSize}px
+                        {Math.round((selectedText.opacity ?? 1) * 100)}%
                       </span>
                     </div>
                     <input
                       type="range"
-                      min={16}
-                      max={96}
-                      value={selectedText.fontSize}
+                      min={0.1}
+                      max={1}
+                      step={0.05}
+                      aria-label="Text Opacity Deep or Light"
+                      value={selectedText.opacity ?? 1}
                       onChange={(e) =>
                         props.onUpdateTextOverlay(selectedText.id, {
-                          fontSize: Number(e.target.value),
+                          opacity: Number(e.target.value),
                         })
                       }
-                      className="w-full accent-blue-500"
+                      className="w-full accent-sky-400"
                     />
                   </div>
-                  <div>
+
+                  {selectedText.hasBackground && (
+                    <div className="shrink-0 w-[108px]">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>BG Opacity</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round(
+                            (selectedText.backgroundOpacity ?? 1) * 100
+                          )}
+                          %
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        aria-label="Background Box Opacity"
+                        value={selectedText.backgroundOpacity ?? 1}
+                        onChange={(e) =>
+                          props.onUpdateTextOverlay(selectedText.id, {
+                            backgroundOpacity: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Text Size (14px-140px with -/+) + Rotate + Animation */}
+                <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pt-0.5">
+                  <div className="shrink-0 w-[158px]">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Text Size</span>
+                      <span className="font-mono text-zinc-200">
+                        {selectedText.fontSize}px
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Decrease text size"
+                        onClick={() =>
+                          props.onUpdateTextOverlay(selectedText.id, {
+                            fontSize: Math.max(14, selectedText.fontSize - 2),
+                          })
+                        }
+                        className="w-5 h-5 rounded border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center shrink-0"
+                      >
+                        <Minus className="w-2.5 h-2.5" aria-hidden="true" />
+                      </button>
+                      <input
+                        type="range"
+                        min={14}
+                        max={140}
+                        aria-label="Text Size"
+                        value={selectedText.fontSize}
+                        onChange={(e) =>
+                          props.onUpdateTextOverlay(selectedText.id, {
+                            fontSize: Number(e.target.value),
+                          })
+                        }
+                        className="flex-1 min-w-0 accent-blue-500"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Increase text size"
+                        onClick={() =>
+                          props.onUpdateTextOverlay(selectedText.id, {
+                            fontSize: Math.min(140, selectedText.fontSize + 2),
+                          })
+                        }
+                        className="w-5 h-5 rounded border border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center justify-center shrink-0"
+                      >
+                        <Plus className="w-2.5 h-2.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 w-[92px]">
                     <div className="flex justify-between text-[10px] text-zinc-400">
                       <span>Rotate</span>
                       <span className="font-mono text-zinc-200">
@@ -1677,6 +1864,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                       type="range"
                       min={-180}
                       max={180}
+                      aria-label="Text Rotation"
                       value={selectedText.rotation ?? 0}
                       onChange={(e) =>
                         props.onUpdateTextOverlay(selectedText.id, {
@@ -1686,7 +1874,8 @@ export function BottomToolDock(props: BottomToolDockProps) {
                       className="w-full accent-blue-500"
                     />
                   </div>
-                  <div>
+
+                  <div className="shrink-0 w-[96px]">
                     <div className="flex justify-between text-[10px] text-zinc-400">
                       <span>Animation</span>
                     </div>
@@ -1711,219 +1900,325 @@ export function BottomToolDock(props: BottomToolDockProps) {
               </div>
             ) : (
               <p className="text-[11px] text-zinc-500">
-                Tap &ldquo;+ Add Text&rdquo; or select any text layer to edit,
-                drag, or pinch-rotate it on the canvas.
+                Tap &ldquo;+ Add Text&rdquo; or select any text layer to edit
+                English/Bangla font style, opacity, size, or drag corner handles
+                on the canvas.
               </p>
             )}
           </div>
         )}
 
         {/* ================= STICKER ================= */}
-        {activeTool === 'sticker' && (
-          <div className="space-y-1.5">
-            {/* Category Pill Tabs + Always-Accessible JIT Watermark */}
-            <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
-              <div className="flex items-center gap-1 shrink-0">
-                {STICKER_CATEGORY_TABS.map((tab) => {
-                  const isActiveTab = stickerCategory === tab.id;
+        {activeTool === 'sticker' && (() => {
+          const activeSticker =
+            props.selectedOverlay &&
+            !props.selectedOverlay.isLogo &&
+            props.selectedOverlay.assetId !== 'jit-watermark'
+              ? props.selectedOverlay
+              : null;
+          const stickerDef = activeSticker?.stickerKind
+            ? getStickerDefinition(activeSticker.stickerKind)
+            : null;
+          const baseW =
+            activeSticker?.baseWidth ?? stickerDef?.defaultWidth ?? 0.26;
+          const sizePct = activeSticker
+            ? Math.max(
+                30,
+                Math.min(
+                  250,
+                  Math.round(
+                    (activeSticker.scale ??
+                      activeSticker.width / Math.max(0.05, baseW)) *
+                      100
+                  )
+                )
+              )
+            : 100;
+
+          return (
+            <div className="space-y-1.5">
+              {/* Category Pill Tabs + Custom Sticker Upload + JIT Watermark */}
+              <div className="flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-1 shrink-0">
+                  {STICKER_CATEGORY_TABS.map((tab) => {
+                    const isActiveTab = stickerCategory === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setStickerCategory(tab.id)}
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                          isActiveTab
+                            ? 'bg-blue-600 text-white shadow-sm'
+                            : 'bg-zinc-800/90 text-zinc-300 hover:bg-zinc-700'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => stickerFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-sky-500/40 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-[10px] font-semibold whitespace-nowrap transition-colors"
+                  >
+                    <Upload className="w-3 h-3" aria-hidden="true" />
+                    <span>+ Custom Sticker</span>
+                  </button>
+                </div>
+
+                {/* Compact JIT Watermark TL / TR / BL / BR */}
+                <div className="shrink-0 flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#0D1015] px-1.5 py-0.5">
+                  <img
+                    src={JIT_LOGO_URL}
+                    alt="JIT"
+                    className="w-4 h-4 rounded bg-white p-0.5 object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => props.onAddJitLogoWatermark(watermarkCorner)}
+                    className="px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-[9px] font-semibold text-white whitespace-nowrap"
+                  >
+                    + JIT Watermark
+                  </button>
+                  <div className="flex items-center gap-0.5">
+                    {(
+                      [
+                        'top-left',
+                        'top-right',
+                        'bottom-left',
+                        'bottom-right',
+                      ] as WatermarkCorner[]
+                    ).map((corner) => (
+                      <button
+                        key={corner}
+                        type="button"
+                        onClick={() => setWatermarkCorner(corner)}
+                        className={`px-1 rounded text-[8px] uppercase ${
+                          watermarkCorner === corner
+                            ? 'bg-zinc-200 text-zinc-900 font-bold'
+                            : 'bg-zinc-800 text-zinc-400'
+                        }`}
+                      >
+                        {WATERMARK_CORNER_POSITIONS[corner].label
+                          .split(' ')
+                          .map((w) => w[0])
+                          .join('')}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Category Sticker Cards */}
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {getStickersByCategory(stickerCategory).map((st) => {
+                  const isWide = st.aspectRatio >= 2.0;
                   return (
                     <button
-                      key={tab.id}
+                      key={st.kind}
                       type="button"
-                      onClick={() => setStickerCategory(tab.id)}
-                      className={`px-2.5 py-1 rounded-full text-[10px] font-semibold whitespace-nowrap transition-colors ${
-                        isActiveTab
-                          ? 'bg-blue-600 text-white shadow-sm'
-                          : 'bg-zinc-800/90 text-zinc-300 hover:bg-zinc-700'
-                      }`}
+                      onClick={() => props.onAddStickerOverlay(st.kind)}
+                      title={`Add ${st.label} sticker (3s)`}
+                      className={`shrink-0 ${
+                        isWide ? 'w-[92px]' : 'w-[70px]'
+                      } py-1.5 px-1.5 rounded-lg border border-zinc-800 bg-[#0D1015] hover:border-blue-500/70 hover:bg-zinc-800/70 flex flex-col items-center gap-1 transition-colors`}
                     >
-                      {tab.label}
+                      <div className="h-7 w-full flex items-center justify-center">
+                        <img
+                          src={st.dataUrl}
+                          alt={st.label}
+                          className="max-h-7 max-w-full object-contain pointer-events-none"
+                        />
+                      </div>
+                      <span className="text-[9px] font-medium text-zinc-300 truncate w-full text-center">
+                        {st.label}
+                      </span>
                     </button>
                   );
                 })}
               </div>
 
-              {/* Compact JIT Watermark TL / TR / BL / BR */}
-              <div className="shrink-0 flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#0D1015] px-1.5 py-0.5">
-                <img
-                  src={JIT_LOGO_URL}
-                  alt="JIT"
-                  className="w-4 h-4 rounded bg-white p-0.5 object-contain"
-                />
-                <button
-                  type="button"
-                  onClick={() => props.onAddJitLogoWatermark(watermarkCorner)}
-                  className="px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 text-[9px] font-semibold text-white whitespace-nowrap"
-                >
-                  + JIT Watermark
-                </button>
-                <div className="flex items-center gap-0.5">
-                  {(
-                    [
-                      'top-left',
-                      'top-right',
-                      'bottom-left',
-                      'bottom-right',
-                    ] as WatermarkCorner[]
-                  ).map((corner) => (
-                    <button
-                      key={corner}
-                      type="button"
-                      onClick={() => setWatermarkCorner(corner)}
-                      className={`px-1 rounded text-[8px] uppercase ${
-                        watermarkCorner === corner
-                          ? 'bg-zinc-200 text-zinc-900 font-bold'
-                          : 'bg-zinc-800 text-zinc-400'
-                      }`}
-                    >
-                      {WATERMARK_CORNER_POSITIONS[corner].label
-                        .split(' ')
-                        .map((w) => w[0])
-                        .join('')}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Category Sticker Cards */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-              {getStickersByCategory(stickerCategory).map((st) => {
-                const isWide = st.aspectRatio >= 2.0;
-                return (
-                  <button
-                    key={st.kind}
-                    type="button"
-                    onClick={() => props.onAddStickerOverlay(st.kind)}
-                    title={`Add ${st.label} sticker (3s)`}
-                    className={`shrink-0 ${
-                      isWide ? 'w-[92px]' : 'w-[70px]'
-                    } py-1.5 px-1.5 rounded-lg border border-zinc-800 bg-[#0D1015] hover:border-blue-500/70 hover:bg-zinc-800/70 flex flex-col items-center gap-1 transition-colors`}
-                  >
-                    <div className="h-7 w-full flex items-center justify-center">
-                      <img
-                        src={st.dataUrl}
-                        alt={st.label}
-                        className="max-h-7 max-w-full object-contain pointer-events-none"
+              {/* Face Glow + Selected Sticker Size / Center / Anim / Opacity / Rotate / Delete */}
+              <div className="flex items-center gap-2.5 pt-1 border-t border-zinc-800/70 overflow-x-auto no-scrollbar">
+                {!activeSticker ? (
+                  <div className="flex-1 min-w-[140px]">
+                    <div className="flex justify-between text-[10px] text-zinc-400">
+                      <span>Face Glow Beauty</span>
+                      <span className="font-mono text-zinc-200">
+                        {props.filters.faceGlow}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={props.filters.faceGlow}
+                      onChange={(e) =>
+                        props.onUpdateFilters({faceGlow: Number(e.target.value)})
+                      }
+                      className="w-full accent-pink-500"
+                    />
+                  </div>
+                ) : (
+                  <>
+                    <div className="shrink-0 w-[96px]">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>Sticker Size</span>
+                        <span className="font-mono text-zinc-200">
+                          {sizePct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={30}
+                        max={250}
+                        step={5}
+                        value={sizePct}
+                        aria-label="Sticker Size"
+                        onChange={(e) => {
+                          const pct = Number(e.target.value);
+                          const scaleVal = pct / 100;
+                          const dims = ASPECT_RATIO_DIMENSIONS[props.aspectRatio];
+                          const safeAspect =
+                            activeSticker.aspectRatio > 0
+                              ? activeSticker.aspectRatio
+                              : 1;
+                          const maxWidthByHeight =
+                            0.92 * safeAspect * (dims.height / dims.width);
+                          const nextWidth = Math.max(
+                            0.06,
+                            Math.min(0.92, maxWidthByHeight, baseW * scaleVal)
+                          );
+                          const drawW = nextWidth * dims.width;
+                          const drawH = drawW / safeAspect;
+                          const halfNormW = Math.min(
+                            0.48,
+                            drawW / 2 / dims.width + 0.005
+                          );
+                          const halfNormH = Math.min(
+                            0.48,
+                            drawH / 2 / dims.height + 0.005
+                          );
+                          const clampedX = Math.max(
+                            halfNormW,
+                            Math.min(1 - halfNormW, activeSticker.x)
+                          );
+                          const clampedY = Math.max(
+                            halfNormH,
+                            Math.min(1 - halfNormH, activeSticker.y)
+                          );
+                          props.onUpdateOverlay(activeSticker.id, {
+                            width: Number(nextWidth.toFixed(4)),
+                            baseWidth: baseW,
+                            scale: Number(scaleVal.toFixed(2)),
+                            x: clampedX,
+                            y: clampedY,
+                          });
+                        }}
+                        className="w-full accent-sky-400"
                       />
                     </div>
-                    <span className="text-[9px] font-medium text-zinc-300 truncate w-full text-center">
-                      {st.label}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
 
-            {/* Face Glow + Selected Sticker Animation / Opacity / Rotate / Delete */}
-            <div className="flex items-center gap-2.5 pt-1 border-t border-zinc-800/70 overflow-x-auto no-scrollbar">
-              {!props.selectedOverlay ? (
-                <div className="flex-1 min-w-[140px]">
-                  <div className="flex justify-between text-[10px] text-zinc-400">
-                    <span>Face Glow Beauty</span>
-                    <span className="font-mono text-zinc-200">
-                      {props.filters.faceGlow}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={props.filters.faceGlow}
-                    onChange={(e) =>
-                      props.onUpdateFilters({faceGlow: Number(e.target.value)})
-                    }
-                    className="w-full accent-pink-500"
-                  />
-                </div>
-              ) : (
-                <>
-                  <div className="shrink-0 flex items-center gap-1">
-                    <span className="text-[9px] text-zinc-400 mr-0.5">
-                      Anim
-                    </span>
-                    {(
-                      [
-                        {id: 'pop', label: 'Pop'},
-                        {id: 'bounce', label: 'Bounce'},
-                        {id: 'slide-up', label: 'Slide'},
-                        {id: 'none', label: 'Static'},
-                      ] as Array<{id: OverlayAnimationPreset; label: string}>
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() =>
-                          props.onUpdateOverlay(props.selectedOverlay!.id, {
-                            animation: opt.id,
+                    <button
+                      type="button"
+                      onClick={() =>
+                        props.onUpdateOverlay(activeSticker.id, {x: 0.5, y: 0.5})
+                      }
+                      title="Center Sticker on Video Frame"
+                      className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded border border-zinc-700 bg-zinc-800/80 hover:border-sky-400 text-[10px] font-medium text-zinc-200 whitespace-nowrap"
+                    >
+                      <Crosshair className="w-3 h-3 text-sky-400" aria-hidden="true" />
+                      <span>Center Sticker</span>
+                    </button>
+
+                    <div className="shrink-0 flex items-center gap-1">
+                      <span className="text-[9px] text-zinc-400 mr-0.5">
+                        Anim
+                      </span>
+                      {(
+                        [
+                          {id: 'pop', label: 'Pop'},
+                          {id: 'bounce', label: 'Bounce'},
+                          {id: 'slide-up', label: 'Slide'},
+                          {id: 'none', label: 'Static'},
+                        ] as Array<{id: OverlayAnimationPreset; label: string}>
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            props.onUpdateOverlay(activeSticker.id, {
+                              animation: opt.id,
+                            })
+                          }
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
+                            (activeSticker.animation ?? 'none') === opt.id
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="shrink-0 w-[86px]">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>Opacity</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round(activeSticker.opacity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.1}
+                        max={1}
+                        step={0.05}
+                        value={activeSticker.opacity}
+                        aria-label="Sticker Opacity"
+                        onChange={(e) =>
+                          props.onUpdateOverlay(activeSticker.id, {
+                            opacity: Number(e.target.value),
                           })
                         }
-                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold ${
-                          (props.selectedOverlay?.animation ?? 'none') === opt.id
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex-1 min-w-[84px]">
-                    <div className="flex justify-between text-[10px] text-zinc-400">
-                      <span>Opacity</span>
-                      <span className="font-mono text-zinc-200">
-                        {Math.round(props.selectedOverlay.opacity * 100)}%
-                      </span>
+                        className="w-full accent-blue-500"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min={0.1}
-                      max={1}
-                      step={0.05}
-                      value={props.selectedOverlay.opacity}
-                      onChange={(e) =>
-                        props.onUpdateOverlay(props.selectedOverlay!.id, {
-                          opacity: Number(e.target.value),
-                        })
-                      }
-                      className="w-full accent-blue-500"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-[84px]">
-                    <div className="flex justify-between text-[10px] text-zinc-400">
-                      <span>Rotate</span>
-                      <span className="font-mono text-zinc-200">
-                        {Math.round(props.selectedOverlay.rotation ?? 0)}°
-                      </span>
+                    <div className="shrink-0 w-[86px]">
+                      <div className="flex justify-between text-[10px] text-zinc-400">
+                        <span>Rotate</span>
+                        <span className="font-mono text-zinc-200">
+                          {Math.round(activeSticker.rotation ?? 0)}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        value={activeSticker.rotation ?? 0}
+                        aria-label="Sticker Rotation"
+                        onChange={(e) =>
+                          props.onUpdateOverlay(activeSticker.id, {
+                            rotation: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
                     </div>
-                    <input
-                      type="range"
-                      min={-180}
-                      max={180}
-                      value={props.selectedOverlay.rotation ?? 0}
-                      onChange={(e) =>
-                        props.onUpdateOverlay(props.selectedOverlay!.id, {
-                          rotation: Number(e.target.value),
-                        })
-                      }
-                      className="w-full accent-blue-500"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      props.onDeleteOverlay(props.selectedOverlay!.id)
-                    }
-                    aria-label="Delete sticker"
-                    className="shrink-0 p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  </button>
-                </>
-              )}
+                    <button
+                      type="button"
+                      onClick={() => props.onDeleteOverlay(activeSticker.id)}
+                      aria-label="Delete sticker"
+                      className="shrink-0 p-1.5 rounded border border-zinc-700 text-zinc-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ================= LOGO / CUSTOM WATERMARK ================= */}
         {activeTool === 'logo' && (() => {

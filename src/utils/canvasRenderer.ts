@@ -174,6 +174,9 @@ export interface TextOverlayBounds {
   top: number;
   width: number;
   height: number;
+  handleX: number;
+  handleY: number;
+  handleSize: number;
 }
 
 export interface OverlayLayerBounds {
@@ -192,7 +195,10 @@ export interface RenderFrameResult {
   overlayBounds: OverlayLayerBounds[];
 }
 
-export type MediaSourceElement = HTMLVideoElement | HTMLImageElement;
+export type MediaSourceElement =
+  | HTMLVideoElement
+  | HTMLImageElement
+  | HTMLCanvasElement;
 
 const scratchCanvasPool = new Map<string, HTMLCanvasElement>();
 
@@ -230,12 +236,18 @@ export function isMediaReady(
   if (el instanceof HTMLVideoElement) {
     return el.readyState >= 2 && el.videoWidth > 0 && el.videoHeight > 0;
   }
+  if (el instanceof HTMLCanvasElement) {
+    return el.width > 0 && el.height > 0;
+  }
   return el.complete && el.naturalWidth > 0 && el.naturalHeight > 0;
 }
 
 function getMediaDims(el: MediaSourceElement): {w: number; h: number} {
   if (el instanceof HTMLVideoElement) {
     return {w: el.videoWidth, h: el.videoHeight};
+  }
+  if (el instanceof HTMLCanvasElement) {
+    return {w: el.width, h: el.height};
   }
   return {w: el.naturalWidth, h: el.naturalHeight};
 }
@@ -2438,11 +2450,36 @@ export function renderEditorFrame(params: {
     const swayX = overlay.followMotion ? timedMotion.shakeOffsetX * 0.9 : 0;
     const swayY = overlay.followMotion ? timedMotion.shakeOffsetY * 0.9 : 0;
 
-    const drawW = Math.max(24, overlay.width * canvasWidth);
+    const isStickerLike =
+      overlay.kind === 'sticker' || Boolean(overlay.isCustomSticker);
     const safeRatio = overlay.aspectRatio > 0 ? overlay.aspectRatio : 1;
-    const drawH = Math.max(24, drawW / safeRatio);
-    const centerX = overlay.x * canvasWidth + anim.offsetX + swayX;
-    const centerY = overlay.y * canvasHeight + anim.offsetY + swayY;
+    let drawW = Math.max(24, overlay.width * canvasWidth);
+    let drawH = Math.max(24, drawW / safeRatio);
+
+    if (isStickerLike) {
+      const maxFitW = canvasWidth * 0.92;
+      const maxFitH = canvasHeight * 0.92;
+      if (drawW > maxFitW) {
+        drawW = maxFitW;
+        drawH = drawW / safeRatio;
+      }
+      if (drawH > maxFitH) {
+        drawH = maxFitH;
+        drawW = drawH * safeRatio;
+      }
+    }
+
+    let clampedBaseX = overlay.x * canvasWidth;
+    let clampedBaseY = overlay.y * canvasHeight;
+    if (isStickerLike) {
+      const padX = Math.min(canvasWidth * 0.48, drawW / 2 + 4 * scaleFactor);
+      const padY = Math.min(canvasHeight * 0.48, drawH / 2 + 4 * scaleFactor);
+      clampedBaseX = Math.max(padX, Math.min(canvasWidth - padX, clampedBaseX));
+      clampedBaseY = Math.max(padY, Math.min(canvasHeight - padY, clampedBaseY));
+    }
+
+    const centerX = clampedBaseX + anim.offsetX + swayX;
+    const centerY = clampedBaseY + anim.offsetY + swayY;
     const left = centerX - drawW / 2;
     const top = centerY - drawH / 2;
 
@@ -2533,17 +2570,21 @@ export function renderEditorFrame(params: {
       }
       ctx.scale(sx, sy);
       ctx.filter = buildCanvasFilterString(filters);
-      ctx.drawImage(
-        cutout,
-        0,
-        0,
-        overlaySrcDims.w,
-        overlaySrcDims.h,
-        -drawW / 2,
-        -drawH / 2,
-        drawW,
-        drawH
-      );
+      if (isStickerLike) {
+        ctx.drawImage(cutout, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else {
+        ctx.drawImage(
+          cutout,
+          0,
+          0,
+          overlaySrcDims.w,
+          overlaySrcDims.h,
+          -drawW / 2,
+          -drawH / 2,
+          drawW,
+          drawH
+        );
+      }
     } else {
       ctx.translate(centerX, centerY);
       if (overlayRotationRad !== 0) ctx.rotate(overlayRotationRad);
@@ -2551,17 +2592,21 @@ export function renderEditorFrame(params: {
         ctx.translate(stickerLocalNudgeX, stickerLocalNudgeY);
       }
       ctx.scale(anim.scaleMult * stickerPulse, anim.scaleMult * stickerPulse);
-      ctx.drawImage(
-        cutout,
-        0,
-        0,
-        overlaySrcDims.w,
-        overlaySrcDims.h,
-        -drawW / 2,
-        -drawH / 2,
-        drawW,
-        drawH
-      );
+      if (isStickerLike) {
+        ctx.drawImage(cutout, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else {
+        ctx.drawImage(
+          cutout,
+          0,
+          0,
+          overlaySrcDims.w,
+          overlaySrcDims.h,
+          -drawW / 2,
+          -drawH / 2,
+          drawW,
+          drawH
+        );
+      }
     }
     ctx.restore();
 
@@ -2609,6 +2654,7 @@ export function renderEditorFrame(params: {
   for (const overlay of overlayLayers) {
     const isForegroundBrandOrSticker =
       overlay.kind === 'sticker' ||
+      Boolean(overlay.isCustomSticker) ||
       Boolean(overlay.isLogo) ||
       overlay.assetId === 'jit-watermark';
     if (isForegroundBrandOrSticker) {
@@ -2702,6 +2748,7 @@ export function renderEditorFrame(params: {
   for (const overlay of overlayLayers) {
     const isForegroundBrandOrSticker =
       overlay.kind === 'sticker' ||
+      Boolean(overlay.isCustomSticker) ||
       Boolean(overlay.isLogo) ||
       overlay.assetId === 'jit-watermark';
     if (!isForegroundBrandOrSticker) {
@@ -2746,7 +2793,20 @@ export function renderEditorFrame(params: {
     const lines = displayRaw.split('\n');
     const lineHeight = scaledFontSize * 1.25;
 
-    ctx.font = `600 ${scaledFontSize}px "${overlay.fontFamily}", "Plus Jakarta Sans", sans-serif`;
+    const singleWeightDisplayFonts =
+      overlay.fontFamily === 'Bebas Neue' ||
+      overlay.fontFamily === 'Pacifico' ||
+      overlay.fontFamily === 'Galada';
+    const isSerifFont =
+      overlay.fontFamily === 'Playfair Display' ||
+      overlay.fontFamily === 'Noto Serif Bengali' ||
+      overlay.fontFamily === 'Georgia';
+    const fontWeight = singleWeightDisplayFonts ? 400 : 700;
+    const fontFallback = isSerifFont
+      ? `"Noto Serif Bengali", Georgia, serif`
+      : `"Hind Siliguri", "Plus Jakarta Sans", sans-serif`;
+
+    ctx.font = `${fontWeight} ${scaledFontSize}px "${overlay.fontFamily}", ${fontFallback}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
@@ -2773,15 +2833,20 @@ export function renderEditorFrame(params: {
     const boxTop = centerY - boxHeight / 2;
 
     const textRotationRad = ((overlay.rotation ?? 0) * Math.PI) / 180;
+    const textOpacity = Math.max(0.1, Math.min(1, overlay.opacity ?? 1));
+    const bgOpacity = Math.max(0, Math.min(1, overlay.backgroundOpacity ?? 1));
+    const wantShadow = overlay.hasShadow ?? !overlay.hasBackground;
+    const wantOutline = Boolean(overlay.hasOutline);
 
     ctx.save();
-    ctx.globalAlpha = anim.alphaMult;
     ctx.translate(centerX, centerY);
     if (textRotationRad !== 0) ctx.rotate(textRotationRad);
     ctx.scale(anim.scaleMult, anim.scaleMult);
     ctx.translate(-centerX, -centerY);
 
-    if (overlay.hasBackground) {
+    if (overlay.hasBackground && bgOpacity > 0) {
+      ctx.save();
+      ctx.globalAlpha = anim.alphaMult * bgOpacity;
       ctx.fillStyle = overlay.backgroundColor;
       drawRoundedRect(
         ctx,
@@ -2792,9 +2857,12 @@ export function renderEditorFrame(params: {
         Math.max(6, Math.round(scaledFontSize * 0.25))
       );
       ctx.fill();
+      ctx.restore();
     }
 
     const startY = centerY - ((lines.length - 1) * lineHeight) / 2;
+
+    ctx.globalAlpha = anim.alphaMult * textOpacity;
 
     if (anim.extrude3D) {
       const depthSteps = 5;
@@ -2811,22 +2879,47 @@ export function renderEditorFrame(params: {
       }
     }
 
-    ctx.fillStyle = overlay.color;
-    if (!overlay.hasBackground && !anim.extrude3D) {
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-      ctx.shadowBlur = Math.max(4, scaledFontSize * 0.16);
-      ctx.shadowOffsetY = 2;
+    if (wantShadow && !anim.extrude3D) {
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+      ctx.shadowBlur = Math.max(4, scaledFontSize * 0.18);
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = Math.max(2, scaledFontSize * 0.06);
     } else {
+      ctx.shadowColor = 'transparent';
+      ctx.shadowBlur = 0;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+    }
+
+    if (wantOutline) {
+      ctx.strokeStyle = overlay.outlineColor ?? '#000000';
+      ctx.lineWidth = Math.max(2.5, scaledFontSize * 0.12);
+      ctx.lineJoin = 'round';
+      ctx.miterLimit = 2;
+      lines.forEach((line, index) => {
+        ctx.strokeText(line, centerX, startY + index * lineHeight);
+      });
+      // Prevent double shadow on fill pass over stroke
       ctx.shadowColor = 'transparent';
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
     }
 
+    ctx.fillStyle = overlay.color;
     lines.forEach((line, index) => {
       ctx.fillText(line, centerX, startY + index * lineHeight);
     });
 
     ctx.restore();
+
+    const textHandleSize = Math.max(12, Math.round(14 * scaleFactor));
+    const selPad = 4;
+    const halfBoxW = boxWidth / 2 + selPad;
+    const halfBoxH = boxHeight / 2 + selPad;
+    const cosTR = Math.cos(textRotationRad);
+    const sinTR = Math.sin(textRotationRad);
+    const rotatedHandleX = centerX + halfBoxW * cosTR - halfBoxH * sinTR;
+    const rotatedHandleY = centerY + halfBoxW * sinTR + halfBoxH * cosTR;
 
     if (showSelectionBox && overlay.id === selectedTextId) {
       ctx.save();
@@ -2835,8 +2928,16 @@ export function renderEditorFrame(params: {
       ctx.strokeStyle = '#3B82F6';
       ctx.lineWidth = Math.max(2, 2 * scaleFactor);
       ctx.setLineDash([6 * scaleFactor, 4 * scaleFactor]);
-      ctx.strokeRect(-boxWidth / 2 - 4, -boxHeight / 2 - 4, boxWidth + 8, boxHeight + 8);
+      ctx.strokeRect(-halfBoxW, -halfBoxH, boxWidth + selPad * 2, boxHeight + selPad * 2);
       ctx.setLineDash([]);
+
+      const hx = halfBoxW - textHandleSize / 2;
+      const hy = halfBoxH - textHandleSize / 2;
+      ctx.fillStyle = '#3B82F6';
+      ctx.strokeStyle = '#090B0E';
+      ctx.lineWidth = Math.max(1.5, 1.5 * scaleFactor);
+      ctx.fillRect(hx, hy, textHandleSize, textHandleSize);
+      ctx.strokeRect(hx, hy, textHandleSize, textHandleSize);
       ctx.restore();
     }
 
@@ -2846,6 +2947,9 @@ export function renderEditorFrame(params: {
       top: boxTop,
       width: boxWidth,
       height: boxHeight,
+      handleX: rotatedHandleX,
+      handleY: rotatedHandleY,
+      handleSize: textHandleSize * 1.9,
     });
   }
 

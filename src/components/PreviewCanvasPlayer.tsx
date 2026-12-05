@@ -83,6 +83,15 @@ type CanvasDragState =
       offsetY: number;
     }
   | {
+      kind: 'text-resize';
+      id: string;
+      centerX: number;
+      centerY: number;
+      baseHalfDiag: number;
+      startFontSize: number;
+      rotationDeg: number;
+    }
+  | {
       kind: 'overlay-move';
       id: string;
       offsetX: number;
@@ -120,6 +129,37 @@ function normalizeAngleDelta(deg: number): number {
   while (d > 180) d -= 360;
   while (d < -180) d += 360;
   return d;
+}
+
+function clampOverlayToStage(
+  x: number,
+  y: number,
+  widthNorm: number,
+  aspectRatio: number,
+  stageW: number,
+  stageH: number
+): {x: number; y: number} {
+  const safeStageW = Math.max(1, stageW);
+  const safeStageH = Math.max(1, stageH);
+  const safeAspect = aspectRatio > 0 ? aspectRatio : 1;
+  let drawW = Math.max(24, widthNorm * safeStageW);
+  let drawH = Math.max(24, drawW / safeAspect);
+  const maxFitW = safeStageW * 0.92;
+  const maxFitH = safeStageH * 0.92;
+  if (drawW > maxFitW) {
+    drawW = maxFitW;
+    drawH = drawW / safeAspect;
+  }
+  if (drawH > maxFitH) {
+    drawH = maxFitH;
+    drawW = drawH * safeAspect;
+  }
+  const halfNormW = Math.min(0.48, drawW / 2 / safeStageW + 0.005);
+  const halfNormH = Math.min(0.48, drawH / 2 / safeStageH + 0.005);
+  return {
+    x: Math.max(halfNormW, Math.min(1 - halfNormW, x)),
+    y: Math.max(halfNormH, Math.min(1 - halfNormH, y)),
+  };
 }
 
 function pointInRotatedBox(
@@ -314,6 +354,30 @@ export function PreviewCanvasPlayer({
       map.set(clip.id, img);
     }
   }, [videoClips]);
+
+  // Redraw canvas automatically when English/Bangla Google Fonts finish loading
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.fonts) return;
+    let active = true;
+    const triggerRedraw = () => {
+      if (active) setRenderTick((t) => t + 1);
+    };
+    void document.fonts.ready.then(triggerRedraw).catch(() => {});
+    for (const txt of textOverlays) {
+      if (txt.fontFamily) {
+        void document.fonts
+          .load(`700 48px "${txt.fontFamily}"`)
+          .then(triggerRedraw)
+          .catch(() => {});
+      }
+    }
+    const fontSet = document.fonts;
+    fontSet.addEventListener?.('loadingdone', triggerRedraw);
+    return () => {
+      active = false;
+      fontSet.removeEventListener?.('loadingdone', triggerRedraw);
+    };
+  }, [textOverlays]);
 
   // Manage DOM media elements for Overlay / PIP layers
   useEffect(() => {
@@ -1390,6 +1454,35 @@ export function PreviewCanvasPlayer({
 
     if (activePointersRef.current.size > 2) return;
 
+    // 1-finger corner resize handle on selected text
+    if (selectedTextId) {
+      const selTextBounds = textBoundsRef.current.find(
+        (b) => b.id === selectedTextId
+      );
+      if (selTextBounds) {
+        const dx = pt.x - selTextBounds.handleX;
+        const dy = pt.y - selTextBounds.handleY;
+        if (Math.hypot(dx, dy) <= selTextBounds.handleSize) {
+          const txt = textOverlays.find((t) => t.id === selectedTextId);
+          if (txt) {
+            dragStateRef.current = {
+              kind: 'text-resize',
+              id: txt.id,
+              centerX: txt.x * stageSize.width,
+              centerY: txt.y * stageSize.height,
+              baseHalfDiag: Math.max(
+                14,
+                Math.hypot(selTextBounds.width / 2 + 4, selTextBounds.height / 2 + 4)
+              ),
+              startFontSize: txt.fontSize,
+              rotationDeg: txt.rotation ?? 0,
+            };
+            return;
+          }
+        }
+      }
+    }
+
     // 1-finger corner resize handle on selected overlay
     if (selectedOverlayId) {
       const selBounds = overlayBoundsRef.current.find(
@@ -1492,17 +1585,43 @@ export function PreviewCanvasPlayer({
       const nextRotation = Number((pinch.startRotation + deltaRot).toFixed(1));
 
       if (pinch.kind === 'overlay') {
+        const layer = overlayLayers.find((l) => l.id === pinch.id);
+        const isStickerLike =
+          layer?.kind === 'sticker' || Boolean(layer?.isCustomSticker);
+        const safeAspect =
+          layer && layer.aspectRatio > 0 ? layer.aspectRatio : 1;
+        const maxWidthByHeight = isStickerLike
+          ? 0.92 * safeAspect * (stageSize.height / Math.max(1, stageSize.width))
+          : 1;
         const nextWidth = Math.min(
-          1,
-          Math.max(0.08, pinch.startWidth * scale)
+          isStickerLike ? 0.92 : 1,
+          maxWidthByHeight,
+          Math.max(0.06, pinch.startWidth * scale)
         );
+        const posPatch =
+          layer && isStickerLike
+            ? clampOverlayToStage(
+                layer.x,
+                layer.y,
+                nextWidth,
+                safeAspect,
+                stageSize.width,
+                stageSize.height
+              )
+            : {};
+        const scalePatch =
+          layer?.baseWidth && layer.baseWidth > 0
+            ? {scale: Number((nextWidth / layer.baseWidth).toFixed(2))}
+            : {};
         onUpdateOverlay(pinch.id, {
           width: nextWidth,
           rotation: nextRotation,
+          ...posPatch,
+          ...scalePatch,
         });
       } else {
         const nextFontSize = Math.round(
-          Math.min(96, Math.max(16, pinch.startFontSize * scale))
+          Math.min(140, Math.max(14, pinch.startFontSize * scale))
         );
         onUpdateTextOverlay(pinch.id, {
           fontSize: nextFontSize,
@@ -1525,16 +1644,32 @@ export function PreviewCanvasPlayer({
         Math.max(0.04, pt.y / stageSize.height - drag.offsetY)
       );
       onUpdateTextOverlay(drag.id, {x: nextX, y: nextY});
+    } else if (drag.kind === 'text-resize') {
+      const dist = Math.max(12, Math.hypot(pt.x - drag.centerX, pt.y - drag.centerY));
+      const scale = dist / drag.baseHalfDiag;
+      const nextFontSize = Math.round(
+        Math.min(140, Math.max(14, drag.startFontSize * scale))
+      );
+      onUpdateTextOverlay(drag.id, {fontSize: nextFontSize});
     } else if (drag.kind === 'overlay-move') {
-      const nextX = Math.min(
-        0.96,
-        Math.max(0.04, pt.x / stageSize.width - drag.offsetX)
-      );
-      const nextY = Math.min(
-        0.96,
-        Math.max(0.04, pt.y / stageSize.height - drag.offsetY)
-      );
-      onUpdateOverlay(drag.id, {x: nextX, y: nextY});
+      const rawX = pt.x / stageSize.width - drag.offsetX;
+      const rawY = pt.y / stageSize.height - drag.offsetY;
+      const layer = overlayLayers.find((l) => l.id === drag.id);
+      if (layer && (layer.kind === 'sticker' || layer.isCustomSticker)) {
+        const clamped = clampOverlayToStage(
+          rawX,
+          rawY,
+          layer.width,
+          layer.aspectRatio,
+          stageSize.width,
+          stageSize.height
+        );
+        onUpdateOverlay(drag.id, clamped);
+      } else {
+        const nextX = Math.min(0.96, Math.max(0.04, rawX));
+        const nextY = Math.min(0.96, Math.max(0.04, rawY));
+        onUpdateOverlay(drag.id, {x: nextX, y: nextY});
+      }
     } else if (drag.kind === 'overlay-resize') {
       const rad = (-drag.rotationDeg * Math.PI) / 180;
       const dx = pt.x - drag.centerX;
@@ -1544,11 +1679,38 @@ export function PreviewCanvasPlayer({
       const halfWFromX = Math.abs(lx);
       const halfWFromY = Math.abs(ly) * drag.aspectRatio;
       const halfW = Math.max(24, halfWFromX, halfWFromY);
+      const layer = overlayLayers.find((l) => l.id === drag.id);
+      const isStickerLike =
+        layer?.kind === 'sticker' || Boolean(layer?.isCustomSticker);
+      const safeAspect = drag.aspectRatio > 0 ? drag.aspectRatio : 1;
+      const maxWidthByHeight = isStickerLike
+        ? 0.92 * safeAspect * (stageSize.height / Math.max(1, stageSize.width))
+        : 1;
       const nextWidthNorm = Math.min(
-        1,
-        Math.max(0.08, (halfW * 2) / stageSize.width)
+        isStickerLike ? 0.92 : 1,
+        maxWidthByHeight,
+        Math.max(0.06, (halfW * 2) / stageSize.width)
       );
-      onUpdateOverlay(drag.id, {width: nextWidthNorm});
+      const posPatch =
+        layer && isStickerLike
+          ? clampOverlayToStage(
+              layer.x,
+              layer.y,
+              nextWidthNorm,
+              safeAspect,
+              stageSize.width,
+              stageSize.height
+            )
+          : {};
+      const scalePatch =
+        layer?.baseWidth && layer.baseWidth > 0
+          ? {scale: Number((nextWidthNorm / layer.baseWidth).toFixed(2))}
+          : {};
+      onUpdateOverlay(drag.id, {
+        width: nextWidthNorm,
+        ...posPatch,
+        ...scalePatch,
+      });
     }
   };
 

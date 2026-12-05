@@ -201,6 +201,9 @@ export async function exportEditedVideo(
   ctx.imageSmoothingQuality = 'high';
 
   onProgress(2, `Loading media assets for ${dims.width}×${dims.height} 60fps render...`);
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    await document.fonts.ready.catch(() => undefined);
+  }
 
   const audioCtx = new AudioContext();
   const destination = audioCtx.createMediaStreamDestination();
