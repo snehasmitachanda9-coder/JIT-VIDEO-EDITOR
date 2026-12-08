@@ -241,18 +241,61 @@ export function PreviewCanvasPlayer({
   const freezeImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const overlayElementsRef = useRef<Map<string, MediaSourceElement>>(new Map());
   const bgReplacementElRef = useRef<MediaSourceElement | null>(null);
+  const lastValidPrimaryCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const lastValidOutgoingCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const frameProbeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const lastPrimaryFrameRef = useRef<{
     url: string;
     canvas: HTMLCanvasElement;
     stamp: number;
     capturedTime: number;
+    hadLuma: boolean;
+    darkStreak: number;
   } | null>(null);
   const lastOutgoingFrameRef = useRef<{
     url: string;
     canvas: HTMLCanvasElement;
     stamp: number;
     capturedTime: number;
+    hadLuma: boolean;
+    darkStreak: number;
   } | null>(null);
+  const slotWatchdogRef = useRef<{
+    A: {
+      clipUrl: string;
+      attachedAt: number;
+      lastProgressAt: number;
+      lastVideoTime: number;
+      stallSince: number | null;
+      lastRequestedSeekTime: number | null;
+    };
+    B: {
+      clipUrl: string;
+      attachedAt: number;
+      lastProgressAt: number;
+      lastVideoTime: number;
+      stallSince: number | null;
+      lastRequestedSeekTime: number | null;
+    };
+  }>({
+    A: {
+      clipUrl: '',
+      attachedAt: 0,
+      lastProgressAt: 0,
+      lastVideoTime: -1,
+      stallSince: null,
+      lastRequestedSeekTime: null,
+    },
+    B: {
+      clipUrl: '',
+      attachedAt: 0,
+      lastProgressAt: 0,
+      lastVideoTime: -1,
+      stallSince: null,
+      lastRequestedSeekTime: null,
+    },
+  });
   const recoveryStateRef = useRef<
     Map<string, {count: number; windowStart: number; timer: number | null}>
   >(new Map());
@@ -670,16 +713,23 @@ export function PreviewCanvasPlayer({
         }
       }
       recMap.clear();
-      if (lastPrimaryFrameRef.current) {
-        lastPrimaryFrameRef.current.canvas.width = 0;
-        lastPrimaryFrameRef.current.canvas.height = 0;
-        lastPrimaryFrameRef.current = null;
+      if (lastValidPrimaryCanvasRef.current) {
+        lastValidPrimaryCanvasRef.current.width = 0;
+        lastValidPrimaryCanvasRef.current.height = 0;
+        lastValidPrimaryCanvasRef.current = null;
       }
-      if (lastOutgoingFrameRef.current) {
-        lastOutgoingFrameRef.current.canvas.width = 0;
-        lastOutgoingFrameRef.current.canvas.height = 0;
-        lastOutgoingFrameRef.current = null;
+      if (lastValidOutgoingCanvasRef.current) {
+        lastValidOutgoingCanvasRef.current.width = 0;
+        lastValidOutgoingCanvasRef.current.height = 0;
+        lastValidOutgoingCanvasRef.current = null;
       }
+      if (frameProbeCanvasRef.current) {
+        frameProbeCanvasRef.current.width = 0;
+        frameProbeCanvasRef.current.height = 0;
+        frameProbeCanvasRef.current = null;
+      }
+      lastPrimaryFrameRef.current = null;
+      lastOutgoingFrameRef.current = null;
       pool.forEach((entry) => {
         entry.el.pause();
         entry.el.removeAttribute('src');
@@ -799,6 +849,41 @@ export function PreviewCanvasPlayer({
     activeState.primary?.clip.reversed,
   ]);
 
+  const probeVideoFramePixels = useCallback(
+    (videoEl: HTMLVideoElement): {hasOpaque: boolean; hasLuma: boolean} => {
+      let probe = frameProbeCanvasRef.current;
+      if (!probe) {
+        probe = document.createElement('canvas');
+        probe.width = 16;
+        probe.height = 16;
+        frameProbeCanvasRef.current = probe;
+      }
+      const pctx = probe.getContext('2d', {willReadFrequently: true});
+      if (!pctx) return {hasOpaque: true, hasLuma: true};
+      pctx.clearRect(0, 0, 16, 16);
+      try {
+        pctx.drawImage(videoEl, 0, 0, 16, 16);
+        const data = pctx.getImageData(0, 0, 16, 16).data;
+        let hasOpaque = false;
+        let hasLuma = false;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i + 3] > 8) {
+            hasOpaque = true;
+            if (data[i] > 5 || data[i + 1] > 5 || data[i + 2] > 5) {
+              hasLuma = true;
+              break;
+            }
+          }
+        }
+        return {hasOpaque, hasLuma};
+      } catch {
+        // Fallback safely if canvas readback is restricted
+        return {hasOpaque: true, hasLuma: true};
+      }
+    },
+    []
+  );
+
   const captureValidVideoFrame = useCallback(
     (
       videoEl: HTMLVideoElement | null,
@@ -807,69 +892,134 @@ export function PreviewCanvasPlayer({
         canvas: HTMLCanvasElement;
         stamp: number;
         capturedTime: number;
+        hadLuma: boolean;
+        darkStreak: number;
       } | null>,
+      offscreenCanvasRef: React.MutableRefObject<HTMLCanvasElement | null>,
       clipUrl: string,
       force = false
     ): HTMLCanvasElement | null => {
+      const cached = cacheRef.current?.canvas;
+      const validCached =
+        cached && cached.width > 0 && cached.height > 0 ? cached : null;
+
       if (
         !videoEl ||
         videoEl.error ||
+        videoEl.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
         videoEl.readyState < 2 ||
         videoEl.videoWidth <= 0 ||
         videoEl.videoHeight <= 0 ||
         videoEl.seeking
       ) {
-        return cacheRef.current?.canvas ?? null;
+        return validCached;
       }
+
       const now = performance.now();
-      const vidTime = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+      const vidTime = Number.isFinite(videoEl.currentTime)
+        ? videoEl.currentTime
+        : 0;
       let entry = cacheRef.current;
+
+      // Fast path when video is paused at exact same timestamp with an existing valid frame
       if (
+        !force &&
         entry &&
         entry.url === clipUrl &&
-        Math.abs(entry.capturedTime - vidTime) < 0.004 &&
-        now - entry.stamp < (force ? 900 : 1200)
+        entry.canvas.width > 0 &&
+        entry.canvas.height > 0 &&
+        Math.abs(entry.capturedTime - vidTime) < 0.002 &&
+        now - entry.stamp < 1200
       ) {
         return entry.canvas;
       }
-      if (!force && entry && entry.url === clipUrl && now - entry.stamp < 80) {
-        return entry.canvas;
+
+      // Probe decoded pixels to prevent empty GPU textures or stale black drops from overwriting lastValidFrameCanvas
+      const {hasOpaque, hasLuma} = probeVideoFramePixels(videoEl);
+      if (!hasOpaque) {
+        return validCached;
       }
+      if (
+        !hasLuma &&
+        entry &&
+        entry.url === clipUrl &&
+        entry.hadLuma &&
+        entry.canvas.width > 0 &&
+        entry.canvas.height > 0
+      ) {
+        if (Math.abs(entry.capturedTime - vidTime) < 0.05 || entry.darkStreak < 2) {
+          entry.darkStreak += 1;
+          return entry.canvas;
+        }
+      }
+
+      if (!offscreenCanvasRef.current) {
+        offscreenCanvasRef.current = document.createElement('canvas');
+      }
+      const offscreenCanvas = offscreenCanvasRef.current;
+
       if (!entry) {
         entry = {
           url: clipUrl,
-          canvas: document.createElement('canvas'),
+          canvas: offscreenCanvas,
           stamp: now,
           capturedTime: vidTime,
+          hadLuma: hasLuma,
+          darkStreak: hasLuma ? 0 : 1,
         };
         cacheRef.current = entry;
       }
-      entry.url = clipUrl;
-      entry.stamp = now;
-      entry.capturedTime = vidTime;
 
-      const maxDim = 1280;
+      const maxDim = 1920;
       const scale = Math.min(
         1,
         maxDim / Math.max(videoEl.videoWidth, videoEl.videoHeight)
       );
       const targetW = Math.max(2, Math.round(videoEl.videoWidth * scale));
       const targetH = Math.max(2, Math.round(videoEl.videoHeight * scale));
-      if (entry.canvas.width !== targetW || entry.canvas.height !== targetH) {
-        entry.canvas.width = targetW;
-        entry.canvas.height = targetH;
+      if (offscreenCanvas.width !== targetW || offscreenCanvas.height !== targetH) {
+        offscreenCanvas.width = targetW;
+        offscreenCanvas.height = targetH;
       }
-      const cctx = entry.canvas.getContext('2d');
+      const cctx = offscreenCanvas.getContext('2d');
       if (cctx) {
         try {
+          cctx.save();
+          cctx.globalAlpha = 1;
+          cctx.globalCompositeOperation = 'source-over';
+          cctx.filter = 'none';
           cctx.drawImage(videoEl, 0, 0, targetW, targetH);
+          cctx.restore();
+          entry.url = clipUrl;
+          entry.canvas = offscreenCanvas;
+          entry.stamp = now;
+          entry.capturedTime = vidTime;
+          entry.hadLuma = hasLuma;
+          entry.darkStreak = hasLuma ? 0 : entry.darkStreak + 1;
         } catch {
-          // retain previous valid frame on transient GPU error
+          return validCached;
         }
       }
-      return entry.canvas;
+      return entry.canvas.width > 0 && entry.canvas.height > 0
+        ? entry.canvas
+        : validCached;
     },
-    []
+    [probeVideoFramePixels]
+  );
+
+  const playVideoSafely = useCallback(
+    (videoEl: HTMLVideoElement | null, isReversedClip: boolean) => {
+      if (!videoEl || isReversedClip) return;
+      videoEl.muted = audioSettings.videoMuted || isReversedClip;
+      void videoEl.play().catch(() => {
+        // Autoplay policy fallback if unmuted play is blocked prior to user gesture
+        if (!videoEl.muted) {
+          videoEl.muted = true;
+          void videoEl.play().catch(() => {});
+        }
+      });
+    },
+    [audioSettings.videoMuted]
   );
 
   const recoverVideoElement = useCallback(
@@ -888,14 +1038,17 @@ export function PreviewCanvasPlayer({
         windowStart: now,
         timer: null,
       };
-      if (now - prev.windowStart > 2500) {
+      if (now - prev.windowStart > 3000) {
         prev.count = 0;
         prev.windowStart = now;
       }
-      if (prev.count >= 3 || prev.timer !== null) {
+      if (prev.count >= 4 || prev.timer !== null) {
         return;
       }
       prev.count += 1;
+      const wSlot = slotWatchdogRef.current[slotKey];
+      wSlot.stallSince = null;
+      wSlot.attachedAt = now;
       prev.timer = window.setTimeout(() => {
         prev.timer = null;
         if (!videoEl) return;
@@ -905,26 +1058,33 @@ export function PreviewCanvasPlayer({
             : resolveVideoStateAtTime(videoSegments, playTimeRef.current).outgoing;
         const activeUrl = currentSeg?.clip.url ?? clipUrl;
         if (!activeUrl) return;
+        wSlot.clipUrl = activeUrl;
+        wSlot.attachedAt = performance.now();
+        wSlot.lastProgressAt = performance.now();
+        wSlot.stallSince = null;
         videoEl.setAttribute('data-clip-url', activeUrl);
         videoEl.src = activeUrl;
         videoEl.load();
-        const safeT = Number.isFinite(targetSourceTime) ? Math.max(0, targetSourceTime) : 0;
+        const safeT = Number.isFinite(targetSourceTime)
+          ? Math.max(0, targetSourceTime)
+          : 0;
         const onMeta = () => {
+          wSlot.lastRequestedSeekTime = safeT;
           try {
             videoEl.currentTime = safeT;
           } catch {
             // ignore
           }
           if (shouldPlay) {
-            void videoEl.play().catch(() => {});
+            playVideoSafely(videoEl, Boolean(currentSeg?.clip.reversed));
           }
           setRenderTick((t) => t + 1);
         };
         videoEl.addEventListener('loadedmetadata', onMeta, {once: true});
-      }, 65);
+      }, 45);
       recoveryStateRef.current.set(key, prev);
     },
-    [videoSegments]
+    [playVideoSafely, videoSegments]
   );
 
   // Expose raw active video/freeze frame capture for Freeze Frame button
@@ -935,13 +1095,13 @@ export function PreviewCanvasPlayer({
       let src: MediaSourceElement | null =
         seg.clip.kind === 'freeze' || seg.clip.kind === 'image'
           ? freezeImagesRef.current.get(seg.clip.id) ?? null
-          : videoRefA.current;
-      if (
-        seg.clip.kind === 'video' &&
-        (!src || !isMediaReady(src) || (src instanceof HTMLVideoElement && src.seeking))
-      ) {
-        src = lastPrimaryFrameRef.current?.canvas ?? src;
-      }
+          : captureValidVideoFrame(
+              videoRefA.current,
+              lastPrimaryFrameRef,
+              lastValidPrimaryCanvasRef,
+              seg.clip.url,
+              true
+            );
       if (!src || !isMediaReady(src)) return null;
 
       const w =
@@ -973,7 +1133,7 @@ export function PreviewCanvasPlayer({
     return () => {
       captureRawFrameRef.current = null;
     };
-  }, [activeState.primary, captureRawFrameRef]);
+  }, [activeState.primary, captureRawFrameRef, captureValidVideoFrame]);
 
   const resolveSegmentSource = useCallback(
     (
@@ -984,7 +1144,10 @@ export function PreviewCanvasPlayer({
         canvas: HTMLCanvasElement;
         stamp: number;
         capturedTime: number;
-      } | null>
+        hadLuma: boolean;
+        darkStreak: number;
+      } | null>,
+      offscreenCanvasRef: React.MutableRefObject<HTMLCanvasElement | null>
     ): MediaSourceElement | null => {
       if (!seg) {
         return null;
@@ -992,20 +1155,21 @@ export function PreviewCanvasPlayer({
       if (seg.clip.kind === 'freeze' || seg.clip.kind === 'image') {
         return freezeImagesRef.current.get(seg.clip.id) ?? null;
       }
-      if (
-        videoEl &&
-        !videoEl.error &&
-        videoEl.networkState !== HTMLMediaElement.NETWORK_NO_SOURCE &&
-        videoEl.getAttribute('data-clip-url') === seg.clip.url &&
-        videoEl.readyState >= 2 &&
-        videoEl.videoWidth > 0 &&
-        videoEl.videoHeight > 0 &&
-        !videoEl.seeking
-      ) {
-        captureValidVideoFrame(videoEl, cacheRef, seg.clip.url, false);
-        return videoEl;
+      // Always capture validated non-empty pixels into lastValidFrameCanvas and render from it
+      // so raw unready/seeking/blanked <video> elements NEVER flash black on the main canvas.
+      const validCanvas = captureValidVideoFrame(
+        videoEl && videoEl.getAttribute('data-clip-url') === seg.clip.url
+          ? videoEl
+          : null,
+        cacheRef,
+        offscreenCanvasRef,
+        seg.clip.url,
+        false
+      );
+      if (validCanvas && validCanvas.width > 0 && validCanvas.height > 0) {
+        return validCanvas;
       }
-      return cacheRef.current?.canvas ?? null;
+      return null;
     },
     [captureValidVideoFrame]
   );
@@ -1032,12 +1196,14 @@ export function PreviewCanvasPlayer({
       const primarySource = resolveSegmentSource(
         state.primary,
         videoRefA.current,
-        lastPrimaryFrameRef
+        lastPrimaryFrameRef,
+        lastValidPrimaryCanvasRef
       );
       const outgoingSource = resolveSegmentSource(
         state.outgoing,
         videoRefB.current,
-        lastOutgoingFrameRef
+        lastOutgoingFrameRef,
+        lastValidOutgoingCanvasRef
       );
 
       const primaryClipProgress =
@@ -1275,19 +1441,28 @@ export function PreviewCanvasPlayer({
         canvas: HTMLCanvasElement;
         stamp: number;
         capturedTime: number;
+        hadLuma: boolean;
+        darkStreak: number;
       } | null>,
+      offscreenCanvasRef: React.MutableRefObject<HTMLCanvasElement | null>,
       slotKey: 'A' | 'B' = 'A'
     ) => {
       if (!videoEl) return;
+      const wSlot = slotWatchdogRef.current[slotKey];
+      const hasAnyVideoClip = videoClips.some((c) => c.kind === 'video');
+
       if (!seg || seg.clip.kind === 'freeze' || seg.clip.kind === 'image') {
         if (!videoEl.paused) videoEl.pause();
-        if (!seg) {
+        wSlot.stallSince = null;
+        // Never wipe videoRefA src or lastValidFrameCanvas while video clips still exist on the timeline
+        if (!hasAnyVideoClip) {
           cacheRef.current = null;
           if (videoEl.getAttribute('src')) {
             videoEl.removeAttribute('src');
             videoEl.removeAttribute('data-clip-url');
             videoEl.load();
           }
+          wSlot.clipUrl = '';
         }
         return;
       }
@@ -1325,6 +1500,12 @@ export function PreviewCanvasPlayer({
       }
 
       if (currentSrcAttr !== seg.clip.url) {
+        const now = performance.now();
+        wSlot.clipUrl = seg.clip.url;
+        wSlot.attachedAt = now;
+        wSlot.lastProgressAt = now;
+        wSlot.stallSince = null;
+        wSlot.lastRequestedSeekTime = null;
         videoEl.setAttribute('data-clip-url', seg.clip.url);
         videoEl.src = seg.clip.url;
         videoEl.playbackRate = effectiveRate;
@@ -1338,17 +1519,26 @@ export function PreviewCanvasPlayer({
           )
         );
         const onReadyMeta = () => {
+          wSlot.lastRequestedSeekTime = initialTarget;
           try {
             videoEl.currentTime = initialTarget;
           } catch {
             // ignore
           }
           if (playing && !isReversed) {
-            void videoEl.play().catch(() => {});
+            playVideoSafely(videoEl, isReversed);
           }
         };
         const onFrameDecoded = () => {
-          captureValidVideoFrame(videoEl, cacheRef, seg.clip.url, true);
+          wSlot.lastProgressAt = performance.now();
+          wSlot.stallSince = null;
+          captureValidVideoFrame(
+            videoEl,
+            cacheRef,
+            offscreenCanvasRef,
+            seg.clip.url,
+            true
+          );
           setRenderTick((t) => t + 1);
         };
         videoEl.addEventListener('loadedmetadata', onReadyMeta, {once: true});
@@ -1359,42 +1549,70 @@ export function PreviewCanvasPlayer({
         if (Math.abs(videoEl.playbackRate - effectiveRate) > 0.02) {
           videoEl.playbackRate = effectiveRate;
         }
+        const clampedTarget = Math.min(
+          seg.clip.trimEnd,
+          Math.max(seg.clip.trimStart, expectedSourceTime)
+        );
+
         if (!playing || isReversed) {
           if (!videoEl.paused) videoEl.pause();
           const threshold = isReversed ? 0.02 : 0.05;
-          if (Math.abs(videoEl.currentTime - expectedSourceTime) > threshold) {
-            captureValidVideoFrame(videoEl, cacheRef, seg.clip.url, true);
+          const alreadySeekingNearTarget =
+            videoEl.seeking &&
+            wSlot.lastRequestedSeekTime !== null &&
+            Math.abs(wSlot.lastRequestedSeekTime - clampedTarget) < 0.04;
+
+          if (
+            !alreadySeekingNearTarget &&
+            Math.abs(videoEl.currentTime - clampedTarget) > threshold
+          ) {
+            captureValidVideoFrame(
+              videoEl,
+              cacheRef,
+              offscreenCanvasRef,
+              seg.clip.url,
+              true
+            );
+            wSlot.lastRequestedSeekTime = clampedTarget;
             try {
-              videoEl.currentTime = Math.min(
-                seg.clip.trimEnd,
-                Math.max(seg.clip.trimStart, expectedSourceTime)
-              );
+              videoEl.currentTime = clampedTarget;
             } catch {
               // ignore
             }
           }
         } else {
           if (
-            Math.abs(videoEl.currentTime - expectedSourceTime) > 0.25 &&
+            Math.abs(videoEl.currentTime - clampedTarget) > 0.25 &&
             !videoEl.seeking
           ) {
-            captureValidVideoFrame(videoEl, cacheRef, seg.clip.url, true);
+            captureValidVideoFrame(
+              videoEl,
+              cacheRef,
+              offscreenCanvasRef,
+              seg.clip.url,
+              true
+            );
+            wSlot.lastRequestedSeekTime = clampedTarget;
             try {
-              videoEl.currentTime = Math.min(
-                seg.clip.trimEnd,
-                Math.max(seg.clip.trimStart, expectedSourceTime)
-              );
+              videoEl.currentTime = clampedTarget;
             } catch {
               // ignore
             }
           }
-          if (videoEl.paused && expectedSourceTime < seg.clip.trimEnd - 0.05) {
-            void videoEl.play().catch(() => {});
+          if (videoEl.paused && clampedTarget < seg.clip.trimEnd - 0.05) {
+            playVideoSafely(videoEl, isReversed);
           }
         }
       }
     },
-    [audioSettings.playbackSpeed, captureValidVideoFrame, effectItems, recoverVideoElement]
+    [
+      audioSettings.playbackSpeed,
+      captureValidVideoFrame,
+      effectItems,
+      playVideoSafely,
+      recoverVideoElement,
+      videoClips,
+    ]
   );
 
   // Sync primary and outgoing video elements when paused or seeking
@@ -1405,6 +1623,7 @@ export function PreviewCanvasPlayer({
       currentTime,
       isPlaying,
       lastPrimaryFrameRef,
+      lastValidPrimaryCanvasRef,
       'A'
     );
     syncVideoElementToSegment(
@@ -1413,6 +1632,7 @@ export function PreviewCanvasPlayer({
       currentTime,
       isPlaying,
       lastOutgoingFrameRef,
+      lastValidOutgoingCanvasRef,
       'B'
     );
     if (!isPlaying) {
@@ -1427,6 +1647,98 @@ export function PreviewCanvasPlayer({
     syncVideoElementToSegment,
     syncOverlayVideos,
     drawCurrentFrame,
+  ]);
+
+  // 250ms Watchdog Timer: silently reload, re-seek, and resume if playback or seeking stalls
+  useEffect(() => {
+    const hasVideoClips = videoClips.some((c) => c.kind === 'video');
+    if (!hasVideoClips) return;
+
+    const timer = window.setInterval(() => {
+      const now = performance.now();
+      const stateNow = resolveVideoStateAtTime(
+        videoSegments,
+        playTimeRef.current
+      );
+
+      const inspectSlot = (
+        slotKey: 'A' | 'B',
+        videoEl: HTMLVideoElement | null,
+        seg: ComputedVideoSegment | null,
+        shouldPlaySlot: boolean
+      ) => {
+        const wSlot = slotWatchdogRef.current[slotKey];
+        if (!videoEl || !seg || seg.clip.kind !== 'video') {
+          wSlot.stallSince = null;
+          return;
+        }
+        if (videoEl.getAttribute('data-clip-url') !== seg.clip.url) {
+          return;
+        }
+        const expectedSrc = resolveSegmentSourceTime(
+          seg,
+          playTimeRef.current,
+          audioSettings.playbackSpeed,
+          effectItems
+        );
+        const isReversed = Boolean(seg.clip.reversed);
+        const pastColdLoadGrace = now - wSlot.attachedAt > 450;
+
+        const vidTimeMoved = Math.abs(videoEl.currentTime - wSlot.lastVideoTime) > 0.001;
+        if (vidTimeMoved && videoEl.readyState >= 2 && !videoEl.seeking) {
+          wSlot.lastVideoTime = videoEl.currentTime;
+          wSlot.lastProgressAt = now;
+          wSlot.stallSince = null;
+          return;
+        }
+
+        const playbackStalled =
+          shouldPlaySlot &&
+          !isReversed &&
+          (videoEl.error !== null ||
+            videoEl.readyState < 2 ||
+            videoEl.seeking ||
+            (!videoEl.paused &&
+              !videoEl.ended &&
+              !vidTimeMoved &&
+              expectedSrc < seg.clip.trimEnd - 0.12));
+
+        const seekStalled =
+          !shouldPlaySlot &&
+          pastColdLoadGrace &&
+          (videoEl.error !== null ||
+            videoEl.seeking ||
+            videoEl.readyState < 2);
+
+        if (playbackStalled || seekStalled) {
+          if (wSlot.stallSince === null) {
+            wSlot.stallSince = now;
+          } else if (now - wSlot.stallSince > 250) {
+            recoverVideoElement(
+              slotKey,
+              videoEl,
+              seg.clip.url,
+              expectedSrc,
+              shouldPlaySlot && !isReversed
+            );
+          }
+        } else {
+          wSlot.stallSince = null;
+        }
+      };
+
+      inspectSlot('A', videoRefA.current, stateNow.primary, isPlaying);
+      inspectSlot('B', videoRefB.current, stateNow.outgoing, false);
+    }, 100);
+
+    return () => window.clearInterval(timer);
+  }, [
+    audioSettings.playbackSpeed,
+    effectItems,
+    isPlaying,
+    recoverVideoElement,
+    videoClips,
+    videoSegments,
   ]);
 
   useLayoutEffect(() => {
@@ -1656,7 +1968,7 @@ export function PreviewCanvasPlayer({
               }
             }
             if (expectedSource < currentSeg.clip.trimEnd - 0.05) {
-              void videoA.play().catch(() => {});
+              playVideoSafely(videoA, false);
             }
           } else if (
             !videoA.seeking &&
@@ -1735,7 +2047,11 @@ export function PreviewCanvasPlayer({
           expectedSrc,
           !isReversed
         );
-      } else if (videoA && !videoA.paused) {
+      } else if (
+        videoA &&
+        !videoA.paused &&
+        (!currentSeg || currentSeg.clip.kind !== 'video')
+      ) {
         videoA.pause();
       }
 
@@ -1774,6 +2090,8 @@ export function PreviewCanvasPlayer({
     drawCurrentFrame,
     onTimeChange,
     onPlayStateChange,
+    playVideoSafely,
+    recoverVideoElement,
     syncAudioAtTime,
     syncOverlayVideos,
   ]);
@@ -2173,18 +2491,21 @@ export function PreviewCanvasPlayer({
       aria-label="Video Preview Canvas"
       className="flex-1 min-w-0 min-h-0 flex flex-col bg-[#090B0E]"
     >
-      {/* Hidden backing video decoders (positioned offscreen without clip throttling) */}
+      {/* Persistent mounted video decoder pool (never off-viewport or opacity-0 so hardware decoders stay active) */}
       <video
         ref={videoRefA}
         crossOrigin="anonymous"
         playsInline
         preload="auto"
         onLoadedData={() => {
+          slotWatchdogRef.current.A.lastProgressAt = performance.now();
+          slotWatchdogRef.current.A.stallSince = null;
           const url = videoRefA.current?.getAttribute('data-clip-url') ?? '';
           if (url) {
             captureValidVideoFrame(
               videoRefA.current,
               lastPrimaryFrameRef,
+              lastValidPrimaryCanvasRef,
               url,
               true
             );
@@ -2192,11 +2513,14 @@ export function PreviewCanvasPlayer({
           setRenderTick((t) => t + 1);
         }}
         onCanPlay={() => {
+          slotWatchdogRef.current.A.lastProgressAt = performance.now();
+          slotWatchdogRef.current.A.stallSince = null;
           const url = videoRefA.current?.getAttribute('data-clip-url') ?? '';
           if (url) {
             captureValidVideoFrame(
               videoRefA.current,
               lastPrimaryFrameRef,
+              lastValidPrimaryCanvasRef,
               url,
               true
             );
@@ -2204,16 +2528,38 @@ export function PreviewCanvasPlayer({
           setRenderTick((t) => t + 1);
         }}
         onSeeked={() => {
+          slotWatchdogRef.current.A.lastProgressAt = performance.now();
+          slotWatchdogRef.current.A.stallSince = null;
+          if (videoRefA.current) {
+            slotWatchdogRef.current.A.lastVideoTime = videoRefA.current.currentTime;
+          }
           const url = videoRefA.current?.getAttribute('data-clip-url') ?? '';
           if (url) {
             captureValidVideoFrame(
               videoRefA.current,
               lastPrimaryFrameRef,
+              lastValidPrimaryCanvasRef,
               url,
               true
             );
           }
           setRenderTick((t) => t + 1);
+        }}
+        onTimeUpdate={() => {
+          slotWatchdogRef.current.A.lastProgressAt = performance.now();
+          slotWatchdogRef.current.A.stallSince = null;
+          if (videoRefA.current) {
+            slotWatchdogRef.current.A.lastVideoTime = videoRefA.current.currentTime;
+          }
+        }}
+        onPlaying={() => {
+          slotWatchdogRef.current.A.lastProgressAt = performance.now();
+          slotWatchdogRef.current.A.stallSince = null;
+        }}
+        onWaiting={() => {
+          if (slotWatchdogRef.current.A.stallSince === null) {
+            slotWatchdogRef.current.A.stallSince = performance.now();
+          }
         }}
         onError={() => {
           const seg = resolveVideoStateAtTime(
@@ -2241,6 +2587,9 @@ export function PreviewCanvasPlayer({
           }
         }}
         onStalled={() => {
+          if (slotWatchdogRef.current.A.stallSince === null) {
+            slotWatchdogRef.current.A.stallSince = performance.now();
+          }
           const seg = resolveVideoStateAtTime(
             videoSegments,
             playTimeRef.current
@@ -2249,7 +2598,7 @@ export function PreviewCanvasPlayer({
           if (
             seg &&
             v &&
-            (v.error !== null || v.readyState < 2) &&
+            (v.error !== null || v.readyState < 2 || v.seeking) &&
             seg.clip.kind === 'video'
           ) {
             const targetT = resolveSegmentSourceTime(
@@ -2272,7 +2621,11 @@ export function PreviewCanvasPlayer({
             videoSegments,
             playTimeRef.current
           ).primary;
-          if (seg && seg.clip.kind === 'video' && videoRefA.current?.getAttribute('data-clip-url')) {
+          if (
+            seg &&
+            seg.clip.kind === 'video' &&
+            videoRefA.current?.getAttribute('data-clip-url')
+          ) {
             const targetT = resolveSegmentSourceTime(
               seg,
               playTimeRef.current,
@@ -2288,7 +2641,7 @@ export function PreviewCanvasPlayer({
             );
           }
         }}
-        className="fixed -left-[9999px] top-0 w-px h-px opacity-0 pointer-events-none"
+        className="fixed left-0 top-0 w-8 h-8 opacity-[0.001] pointer-events-none -z-50"
         aria-hidden="true"
       />
       <video
@@ -2298,11 +2651,14 @@ export function PreviewCanvasPlayer({
         muted
         preload="auto"
         onLoadedData={() => {
+          slotWatchdogRef.current.B.lastProgressAt = performance.now();
+          slotWatchdogRef.current.B.stallSince = null;
           const url = videoRefB.current?.getAttribute('data-clip-url') ?? '';
           if (url) {
             captureValidVideoFrame(
               videoRefB.current,
               lastOutgoingFrameRef,
+              lastValidOutgoingCanvasRef,
               url,
               true
             );
@@ -2310,11 +2666,14 @@ export function PreviewCanvasPlayer({
           setRenderTick((t) => t + 1);
         }}
         onCanPlay={() => {
+          slotWatchdogRef.current.B.lastProgressAt = performance.now();
+          slotWatchdogRef.current.B.stallSince = null;
           const url = videoRefB.current?.getAttribute('data-clip-url') ?? '';
           if (url) {
             captureValidVideoFrame(
               videoRefB.current,
               lastOutgoingFrameRef,
+              lastValidOutgoingCanvasRef,
               url,
               true
             );
@@ -2322,16 +2681,27 @@ export function PreviewCanvasPlayer({
           setRenderTick((t) => t + 1);
         }}
         onSeeked={() => {
+          slotWatchdogRef.current.B.lastProgressAt = performance.now();
+          slotWatchdogRef.current.B.stallSince = null;
+          if (videoRefB.current) {
+            slotWatchdogRef.current.B.lastVideoTime = videoRefB.current.currentTime;
+          }
           const url = videoRefB.current?.getAttribute('data-clip-url') ?? '';
           if (url) {
             captureValidVideoFrame(
               videoRefB.current,
               lastOutgoingFrameRef,
+              lastValidOutgoingCanvasRef,
               url,
               true
             );
           }
           setRenderTick((t) => t + 1);
+        }}
+        onWaiting={() => {
+          if (slotWatchdogRef.current.B.stallSince === null) {
+            slotWatchdogRef.current.B.stallSince = performance.now();
+          }
         }}
         onError={() => {
           const seg = resolveVideoStateAtTime(
@@ -2353,12 +2723,20 @@ export function PreviewCanvasPlayer({
           }
         }}
         onStalled={() => {
+          if (slotWatchdogRef.current.B.stallSince === null) {
+            slotWatchdogRef.current.B.stallSince = performance.now();
+          }
           const seg = resolveVideoStateAtTime(
             videoSegments,
             playTimeRef.current
           ).outgoing;
           const v = videoRefB.current;
-          if (seg && v && (v.error !== null || v.readyState < 2) && seg.clip.kind === 'video') {
+          if (
+            seg &&
+            v &&
+            (v.error !== null || v.readyState < 2 || v.seeking) &&
+            seg.clip.kind === 'video'
+          ) {
             const targetT = resolveSegmentSourceTime(
               seg,
               playTimeRef.current,
@@ -2373,17 +2751,27 @@ export function PreviewCanvasPlayer({
             videoSegments,
             playTimeRef.current
           ).outgoing;
-          if (seg && seg.clip.kind === 'video' && videoRefB.current?.getAttribute('data-clip-url')) {
+          if (
+            seg &&
+            seg.clip.kind === 'video' &&
+            videoRefB.current?.getAttribute('data-clip-url')
+          ) {
             const targetT = resolveSegmentSourceTime(
               seg,
               playTimeRef.current,
               audioSettings.playbackSpeed,
               effectItems
             );
-            recoverVideoElement('B', videoRefB.current, seg.clip.url, targetT, false);
+            recoverVideoElement(
+              'B',
+              videoRefB.current,
+              seg.clip.url,
+              targetT,
+              false
+            );
           }
         }}
-        className="fixed -left-[9999px] top-0 w-px h-px opacity-0 pointer-events-none"
+        className="fixed left-0 top-0 w-8 h-8 opacity-[0.001] pointer-events-none -z-50"
         aria-hidden="true"
       />
 

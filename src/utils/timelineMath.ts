@@ -325,7 +325,9 @@ export function resolveVideoStateAtTime(
     const isLast = i === segments.length - 1;
     if (
       timelineTime >= seg.timelineStart &&
-      (isLast ? timelineTime <= seg.timelineEnd : timelineTime < seg.timelineEnd)
+      (isLast
+        ? timelineTime <= seg.timelineEnd + 0.002
+        : timelineTime < seg.timelineEnd)
     ) {
       return {
         primary: seg,

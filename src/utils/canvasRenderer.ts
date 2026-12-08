@@ -162,18 +162,24 @@ export const FILTER_PRESET_VALUES: Record<
 };
 
 export function buildCanvasFilterString(filters: VideoFilters): string {
+  const brightness = clampFinite(filters.brightness, 0, 400, 100);
+  const contrast = clampFinite(filters.contrast, 0, 400, 100);
+  const saturation = clampFinite(filters.saturation, 0, 400, 100);
+  const hueRotate = clampFinite(filters.hueRotate, -360, 360, 0);
+  const blur = clampFinite(filters.blur, 0, 60, 0);
+
   const parts: string[] = [
-    `brightness(${filters.brightness}%)`,
-    `contrast(${filters.contrast}%)`,
-    `saturate(${filters.saturation}%)`,
+    `brightness(${brightness}%)`,
+    `contrast(${contrast}%)`,
+    `saturate(${saturation}%)`,
   ];
 
-  if (filters.hueRotate !== 0) {
-    parts.push(`hue-rotate(${filters.hueRotate}deg)`);
+  if (hueRotate !== 0) {
+    parts.push(`hue-rotate(${hueRotate}deg)`);
   }
 
-  if (filters.blur > 0) {
-    parts.push(`blur(${filters.blur}px)`);
+  if (blur > 0) {
+    parts.push(`blur(${blur}px)`);
   }
 
   if (filters.preset === 'vintage') {
@@ -451,7 +457,18 @@ function drawBlurBackdrop(params: {
     alpha = 1,
     isExport,
   } = params;
-  if (srcW <= 0 || srcH <= 0 || canvasWidth <= 0 || canvasHeight <= 0) return;
+  if (
+    !Number.isFinite(srcW) ||
+    !Number.isFinite(srcH) ||
+    !Number.isFinite(canvasWidth) ||
+    !Number.isFinite(canvasHeight) ||
+    srcW <= 0 ||
+    srcH <= 0 ||
+    canvasWidth <= 0 ||
+    canvasHeight <= 0
+  ) {
+    return;
+  }
 
   const blurScratch = getScratchCanvas('blur-bg-backdrop');
   const maxDim = isExport ? 320 : 200;
@@ -474,9 +491,9 @@ function drawBlurBackdrop(params: {
   const sinR = Math.abs(Math.sin(staticRad));
   const rotW = Math.max(1, srcW * cosR + srcH * sinR);
   const rotH = Math.max(1, srcW * sinR + srcH * cosR);
-  const coverScale = Math.max(bw / rotW, bh / rotH) * 1.12;
-  const drawW = srcW * coverScale;
-  const drawH = srcH * coverScale;
+  const coverScale = clampFinite(Math.max(bw / rotW, bh / rotH) * 1.12, 0.01, 64, 1);
+  const drawW = Math.max(1, srcW * coverScale);
+  const drawH = Math.max(1, srcH * coverScale);
 
   bctx.translate(bw / 2, bh / 2);
   if (staticRad !== 0) bctx.rotate(staticRad);
@@ -486,6 +503,8 @@ function drawBlurBackdrop(params: {
   bctx.restore();
 
   ctx.save();
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none';
   ctx.globalAlpha = clampFinite(alpha, 0, 1, 1);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -882,14 +901,16 @@ function drawTransformedSingleSource(params: {
     ctx.scale(scaleX, scaleY);
     ctx.filter = buildCanvasFilterString(filters);
     const drawSrcDims = getCanvasSourceDims(finalSource, naturalW, naturalH);
-    if (drawSrcDims.w <= 0 || drawSrcDims.h <= 0) return;
+    const safeSrcW = Math.max(1, Math.floor(finiteNum(drawSrcDims.w, naturalW)));
+    const safeSrcH = Math.max(1, Math.floor(finiteNum(drawSrcDims.h, naturalH)));
+    if (safeSrcW <= 0 || safeSrcH <= 0 || drawW <= 0 || drawH <= 0) return;
 
     ctx.drawImage(
       finalSource,
       0,
       0,
-      drawSrcDims.w,
-      drawSrcDims.h,
+      safeSrcW,
+      safeSrcH,
       -drawW / 2,
       -drawH / 2,
       drawW,
@@ -898,15 +919,15 @@ function drawTransformedSingleSource(params: {
 
     if (filters.preset === 'glitch') {
       const pulse = Math.abs(Math.sin(safeTime * 14.7));
-      const offset = (4 + pulse * 14) * (canvasWidth / 1280);
+      const offset = finiteNum((4 + pulse * 14) * (canvasWidth / 1280), 0);
       ctx.globalAlpha = 0.32;
       ctx.globalCompositeOperation = 'screen';
       ctx.drawImage(
         finalSource,
         0,
         0,
-        drawSrcDims.w,
-        drawSrcDims.h,
+        safeSrcW,
+        safeSrcH,
         -drawW / 2 + offset,
         -drawH / 2,
         drawW,
@@ -916,8 +937,8 @@ function drawTransformedSingleSource(params: {
         finalSource,
         0,
         0,
-        drawSrcDims.w,
-        drawSrcDims.h,
+        safeSrcW,
+        safeSrcH,
         -drawW / 2 - offset,
         -drawH / 2,
         drawW,
@@ -925,16 +946,19 @@ function drawTransformedSingleSource(params: {
       );
 
       const barSeed = Math.sin(safeTime * 23.1);
-      if (barSeed > 0.25) {
-        const sliceY = -drawH / 2 + (barSeed * 0.7 + 0.15) * drawH;
-        const sliceH = Math.max(8, drawH * 0.06);
+      if (barSeed > 0.25 && safeSrcH >= 8) {
+        const syNorm = clampFinite(barSeed * 0.7 + 0.15, 0, 0.9, 0.2);
+        const sliceSrcH = clampFinite(safeSrcH * 0.06, 1, safeSrcH, 8);
+        const sliceSy = clampFinite(syNorm * safeSrcH, 0, Math.max(0, safeSrcH - sliceSrcH), 0);
+        const sliceY = -drawH / 2 + syNorm * drawH;
+        const sliceH = Math.max(4, drawH * 0.06);
         ctx.globalAlpha = 0.45;
         ctx.drawImage(
           finalSource,
           0,
-          (barSeed * 0.7 + 0.15) * drawSrcDims.h,
-          drawSrcDims.w,
-          Math.max(8, drawSrcDims.h * 0.06),
+          sliceSy,
+          safeSrcW,
+          sliceSrcH,
           -drawW / 2 + offset * 2.2,
           sliceY,
           drawW,
@@ -2730,118 +2754,128 @@ export function renderEditorFrame(params: {
   );
 
   if (mainReady && primarySource) {
-    const primaryCutout = resolveCutoutSource({
-      key: 'main',
-      source: primarySource,
-      bgRemoval: mainBgRemoval,
-      precomputedMask: precomputedMainMask,
-      onMaskUpdated,
-      maxProcessWidth: isExport ? 1920 : 960,
-    });
-    const {w: pw, h: ph} = getMediaDims(primarySource);
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
 
-    if (
-      outgoingReady &&
-      outgoingSource &&
-      transition &&
-      transition.type !== 'none'
-    ) {
-      const {w: ow, h: oh} = getMediaDims(outgoingSource);
-      if (fitMode === 'blur-bg' && mainBgRemoval.mode === 'none') {
-        drawBlurBackdrop({
+      const primaryCutout = resolveCutoutSource({
+        key: 'main',
+        source: primarySource,
+        bgRemoval: mainBgRemoval,
+        precomputedMask: precomputedMainMask,
+        onMaskUpdated,
+        maxProcessWidth: isExport ? 1920 : 960,
+      });
+      const {w: pw, h: ph} = getMediaDims(primarySource);
+
+      if (
+        outgoingReady &&
+        outgoingSource &&
+        transition &&
+        transition.type !== 'none'
+      ) {
+        const {w: ow, h: oh} = getMediaDims(outgoingSource);
+        if (fitMode === 'blur-bg' && mainBgRemoval.mode === 'none') {
+          drawBlurBackdrop({
+            ctx,
+            source: outgoingSource,
+            srcW: ow,
+            srcH: oh,
+            canvasWidth,
+            canvasHeight,
+            rotateDeg: effectiveOutgoingMotion.rotate,
+            flipH: effectiveOutgoingMotion.flipH,
+            flipV: effectiveOutgoingMotion.flipV,
+            alpha: 1 - clampFinite(transitionProgress, 0, 1, 0),
+            isExport,
+          });
+          drawBlurBackdrop({
+            ctx,
+            source: primarySource,
+            srcW: pw,
+            srcH: ph,
+            canvasWidth,
+            canvasHeight,
+            rotateDeg: effectivePrimaryMotion.rotate,
+            flipH: effectivePrimaryMotion.flipH,
+            flipV: effectivePrimaryMotion.flipV,
+            alpha: clampFinite(transitionProgress, 0, 1, 0),
+            isExport,
+          });
+        }
+        const outgoingCutout =
+          mainBgRemoval.mode !== 'none'
+            ? resolveCutoutSource({
+                key: 'main-outgoing',
+                source: outgoingSource,
+                bgRemoval: mainBgRemoval,
+                onMaskUpdated,
+                maxProcessWidth: isExport ? 1920 : 960,
+              })
+            : outgoingSource;
+
+        drawClipTransition({
           ctx,
-          source: outgoingSource,
-          srcW: ow,
-          srcH: oh,
           canvasWidth,
           canvasHeight,
-          rotateDeg: effectiveOutgoingMotion.rotate,
-          flipH: effectiveOutgoingMotion.flipH,
-          flipV: effectiveOutgoingMotion.flipV,
-          alpha: 1 - clampFinite(transitionProgress, 0, 1, 0),
+          primaryCutout,
+          pw,
+          ph,
+          primaryClipProgress,
+          outgoingCutout,
+          ow,
+          oh,
+          outgoingClipProgress,
+          transition,
+          transitionProgress,
+          fitMode,
+          filters: effectivePrimaryFilters,
+          primaryClipFilters: effectivePrimaryFilters,
+          outgoingClipFilters: effectiveOutgoingFilters,
+          motionTransform: effectivePrimaryMotion,
+          primaryClipMotion: effectivePrimaryMotion,
+          outgoingClipMotion: effectiveOutgoingMotion,
+          timedMotion,
+          currentTime,
           isExport,
         });
-        drawBlurBackdrop({
+      } else {
+        if (fitMode === 'blur-bg' && mainBgRemoval.mode === 'none') {
+          drawBlurBackdrop({
+            ctx,
+            source: primarySource,
+            srcW: pw,
+            srcH: ph,
+            canvasWidth,
+            canvasHeight,
+            rotateDeg: effectivePrimaryMotion.rotate,
+            flipH: effectivePrimaryMotion.flipH,
+            flipV: effectivePrimaryMotion.flipV,
+            alpha: 1,
+            isExport,
+          });
+        }
+        drawTransformedSingleSource({
           ctx,
-          source: primarySource,
-          srcW: pw,
-          srcH: ph,
           canvasWidth,
           canvasHeight,
-          rotateDeg: effectivePrimaryMotion.rotate,
-          flipH: effectivePrimaryMotion.flipH,
-          flipV: effectivePrimaryMotion.flipV,
-          alpha: clampFinite(transitionProgress, 0, 1, 0),
+          source: primaryCutout,
+          naturalW: pw,
+          naturalH: ph,
+          fitMode,
+          filters: effectivePrimaryFilters,
+          motionTransform: effectivePrimaryMotion,
+          timedMotion,
+          clipProgress: primaryClipProgress,
+          currentTime,
           isExport,
         });
       }
-      const outgoingCutout =
-        mainBgRemoval.mode !== 'none'
-          ? resolveCutoutSource({
-              key: 'main-outgoing',
-              source: outgoingSource,
-              bgRemoval: mainBgRemoval,
-              onMaskUpdated,
-              maxProcessWidth: isExport ? 1920 : 960,
-            })
-          : outgoingSource;
-
-      drawClipTransition({
-        ctx,
-        canvasWidth,
-        canvasHeight,
-        primaryCutout,
-        pw,
-        ph,
-        primaryClipProgress,
-        outgoingCutout,
-        ow,
-        oh,
-        outgoingClipProgress,
-        transition,
-        transitionProgress,
-        fitMode,
-        filters: effectivePrimaryFilters,
-        primaryClipFilters: effectivePrimaryFilters,
-        outgoingClipFilters: effectiveOutgoingFilters,
-        motionTransform: effectivePrimaryMotion,
-        primaryClipMotion: effectivePrimaryMotion,
-        outgoingClipMotion: effectiveOutgoingMotion,
-        timedMotion,
-        currentTime,
-        isExport,
-      });
-    } else {
-      if (fitMode === 'blur-bg' && mainBgRemoval.mode === 'none') {
-        drawBlurBackdrop({
-          ctx,
-          source: primarySource,
-          srcW: pw,
-          srcH: ph,
-          canvasWidth,
-          canvasHeight,
-          rotateDeg: effectivePrimaryMotion.rotate,
-          flipH: effectivePrimaryMotion.flipH,
-          flipV: effectivePrimaryMotion.flipV,
-          alpha: 1,
-          isExport,
-        });
-      }
-      drawTransformedSingleSource({
-        ctx,
-        canvasWidth,
-        canvasHeight,
-        source: primaryCutout,
-        naturalW: pw,
-        naturalH: ph,
-        fitMode,
-        filters: effectivePrimaryFilters,
-        motionTransform: effectivePrimaryMotion,
-        timedMotion,
-        clipProgress: primaryClipProgress,
-        currentTime,
-        isExport,
-      });
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
     }
   }
 

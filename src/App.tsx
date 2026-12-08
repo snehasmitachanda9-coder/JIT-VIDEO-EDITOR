@@ -2885,206 +2885,193 @@ export default function App() {
         </div>
       )}
 
-      {isFullPreview ? (
-        <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 flex overflow-hidden">
-            {previewNode}
-          </div>
-          <PlaybackControlStrip
-            currentTime={currentTime}
-            totalDuration={totalDuration}
-            isPlaying={isPlaying}
-            canUndo={historyCounts.canUndo}
-            canRedo={historyCounts.canRedo}
-            isFullscreen={true}
-            onResetToStart={handleResetToStart}
-            onTogglePlay={handleTogglePlay}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onToggleFullscreen={() => {
-              void handleToggleFullscreen();
-            }}
-          />
-        </main>
-      ) : (
-        <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Top 48%: 100% Pure Unobstructed Video Preview Canvas */}
-          <div className="flex-[48] min-h-0 flex flex-col overflow-hidden">
-            {previewNode}
-          </div>
+      <main className="flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* Top 48% (or 100% in Full Preview): 100% Pure Unobstructed Video Preview Canvas */}
+        <div
+          className={
+            isFullPreview
+              ? 'flex-1 min-h-0 flex overflow-hidden'
+              : 'flex-[48] min-h-0 flex flex-col overflow-hidden'
+          }
+        >
+          {previewNode}
+        </div>
 
-          {/* Slim Playback Control Strip */}
-          <PlaybackControlStrip
-            currentTime={currentTime}
-            totalDuration={totalDuration}
-            isPlaying={isPlaying}
-            canUndo={historyCounts.canUndo}
-            canRedo={historyCounts.canRedo}
-            isFullscreen={isDocFullscreen || isFullPreview}
-            onResetToStart={handleResetToStart}
-            onTogglePlay={handleTogglePlay}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            onToggleFullscreen={() => {
-              void handleToggleFullscreen();
-            }}
-          />
+        {/* Slim Playback Control Strip */}
+        <PlaybackControlStrip
+          currentTime={currentTime}
+          totalDuration={totalDuration}
+          isPlaying={isPlaying}
+          canUndo={historyCounts.canUndo}
+          canRedo={historyCounts.canRedo}
+          isFullscreen={isFullPreview || isDocFullscreen}
+          onResetToStart={handleResetToStart}
+          onTogglePlay={handleTogglePlay}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onToggleFullscreen={() => {
+            void handleToggleFullscreen();
+          }}
+        />
 
-          {/* Middle 26%: Fixed-Center-Playhead Scrolling Multi-Track Timeline */}
-          <div className="flex-[26] min-h-[124px] flex flex-col overflow-hidden">
-            <TimelinePanel
-              videoClips={videoClips}
-              effectItems={effectItems}
-              overlayLayers={overlayLayers}
-              audioClips={audioClips}
-              textOverlays={textOverlays}
-              selectedItem={selectedItem}
-              currentTime={currentTime}
-              totalDuration={totalDuration}
-              playbackSpeed={audioSettings.playbackSpeed}
-              beatTimes={beatTimes}
-              onSelectItem={handleSelectTimelineItem}
-              onDeleteItem={handleDeleteSpecificItem}
-              onSeek={(time) => {
-                setIsPlaying(false);
-                setCurrentTime(time);
-              }}
-              onOpenTransitionForClip={handleOpenTransitionForClip}
-              onInsertAtIndex={(insertIndex) =>
-                triggerMediaPicker({mode: 'at-index', index: insertIndex})
-              }
-              onOpenUpload={() => triggerMediaPicker({mode: 'end'})}
-              onTrimVideoClip={handleTrimVideoClip}
-              onUpdateEffectItem={handleUpdateEffectItem}
-              onUpdateOverlay={handleUpdateOverlay}
-              onUpdateAudioClip={handleUpdateAudioClip}
-              onUpdateTextOverlay={handleUpdateTextOverlay}
-            />
-          </div>
+        {!isFullPreview && (
+          <>
+            {/* Middle 26%: Fixed-Center-Playhead Scrolling Multi-Track Timeline */}
+            <div className="flex-[26] min-h-[124px] flex flex-col overflow-hidden">
+              <TimelinePanel
+                videoClips={videoClips}
+                effectItems={effectItems}
+                overlayLayers={overlayLayers}
+                audioClips={audioClips}
+                textOverlays={textOverlays}
+                selectedItem={selectedItem}
+                currentTime={currentTime}
+                totalDuration={totalDuration}
+                playbackSpeed={audioSettings.playbackSpeed}
+                beatTimes={beatTimes}
+                onSelectItem={handleSelectTimelineItem}
+                onDeleteItem={handleDeleteSpecificItem}
+                onSeek={(time) => {
+                  setIsPlaying(false);
+                  setCurrentTime(time);
+                }}
+                onOpenTransitionForClip={handleOpenTransitionForClip}
+                onInsertAtIndex={(insertIndex) =>
+                  triggerMediaPicker({mode: 'at-index', index: insertIndex})
+                }
+                onOpenUpload={() => triggerMediaPicker({mode: 'end'})}
+                onTrimVideoClip={handleTrimVideoClip}
+                onUpdateEffectItem={handleUpdateEffectItem}
+                onUpdateOverlay={handleUpdateOverlay}
+                onUpdateAudioClip={handleUpdateAudioClip}
+                onUpdateTextOverlay={handleUpdateTextOverlay}
+              />
+            </div>
 
-          {/* Bottom 20%: Docked Icon Toolbar & Sub-Option Tray */}
-          <div
-            className={`${
-              activeBottomTool === 'text'
-                ? 'flex-[34] min-h-[160px] max-h-[38vh]'
-                : activeBottomTool
-                  ? 'flex-[26] min-h-[136px] max-h-[240px]'
-                  : 'flex-[20] min-h-[80px] max-h-[112px]'
-            } flex flex-col overflow-hidden transition-all duration-150`}
-          >
-            <BottomToolDock
-              activeTool={activeBottomTool}
-              onSelectTool={handleSelectBottomTool}
-              selectedItem={selectedItem}
-              currentTime={currentTime}
-              totalDuration={totalDuration}
-              canSplit={canSplit}
-              canFreeze={canFreeze}
-              onSplitSelected={handleSplitSelected}
-              onInsertHere={() =>
-                triggerMediaPicker({mode: 'playhead', time: currentTime})
-              }
-              onFreezeFrame={handleFreezeFrame}
-              onDeleteSelected={handleDeleteSelected}
-              videoClips={videoClips}
-              selectedVideoClipId={selectedVideoClipId}
-              transitionTargetClipId={transitionTargetClipId}
-              onSelectVideoClip={(id) => setSelectedItem({track: 'video', id})}
-              onTrimVideoClip={handleTrimVideoClip}
-              onToggleReverseClip={handleToggleReverseClip}
-              onUpdateClipTransition={handleUpdateClipTransition}
-              onApplyTransitionToAll={handleApplyTransitionToAll}
-              motionTransform={effectiveMotionTransform}
-              onUpdateMotionTransform={handleUpdateMotionTransform}
-              onResetMotionTransform={handleResetMotionTransform}
-              effectItems={effectItems}
-              selectedEffect={selectedEffect}
-              onSelectEffectItem={handleSelectEffectItem}
-              onAddTimelineEffect={handleAddTimelineEffect}
-              onUpdateEffectItem={handleUpdateEffectItem}
-              onDeleteEffectItem={handleDeleteEffectItem}
-              filters={effectiveFilters}
-              onUpdateFilters={handleUpdateFilters}
-              onApplyFilterPreset={handleApplyFilterPreset}
-              onResetFilters={handleResetFilters}
-              mediaAssets={mediaAssets}
-              onTriggerMediaUpload={() =>
-                triggerMediaPicker({
-                  mode: videoClips.length === 0 ? 'end' : 'library',
-                })
-              }
-              onAddVideoToTimeline={handleAddVideoToTimeline}
-              onAddOverlayToTimeline={handleAddOverlayToTimeline}
-              onRemoveMediaAsset={handleRemoveAsset}
-              overlayLayers={overlayLayers}
-              selectedOverlay={selectedOverlay}
-              onSelectOverlay={handleSelectOverlay}
-              onUpdateOverlay={handleUpdateOverlay}
-              onDeleteOverlay={handleDeleteOverlay}
-              onAddStickerOverlay={handleAddStickerOverlay}
-              onUploadCustomSticker={(file) => {
-                void handleUploadCustomSticker(file);
-              }}
-              onAddJitLogoWatermark={(corner) => {
-                void handleAddJitLogoWatermark(corner);
-              }}
-              onUploadCustomLogo={(file, corner) => {
-                void handleUploadCustomLogo(file, corner);
-              }}
-              bgTargetKey={bgTargetKey}
-              onChangeBgTargetKey={setBgTargetKey}
-              mainBgRemoval={mainBgRemoval}
-              onUpdateMainBgRemoval={handleUpdateMainBgRemoval}
-              onUpdateOverlayBgRemoval={handleUpdateOverlayBgRemoval}
-              onUploadBackgroundReplacement={handleUploadBackgroundReplacement}
-              textOverlays={textOverlays}
-              selectedTextId={selectedTextId}
-              onAddTextOverlay={handleAddTextOverlay}
-              onSelectTextOverlay={handleSelectTextOverlay}
-              onUpdateTextOverlay={handleUpdateTextOverlay}
-              onDeleteTextOverlay={handleDeleteTextOverlay}
-              audioAssets={audioAssets}
-              audioClips={audioClips}
-              audioSettings={audioSettings}
-              selectedAudioClip={selectedAudioClip}
-              beatSync={beatSync}
-              beatAnalyzing={beatAnalyzing}
-              beatError={beatError}
-              onAnalyzeBeats={(clipId) => {
-                void handleAnalyzeBeats(clipId);
-              }}
-              onClearBeats={handleClearBeats}
-              onSeek={(time) => {
-                setIsPlaying(false);
-                setCurrentTime(time);
-              }}
-              onUploadAudioFiles={handleUploadAudioFiles}
-              onAddAudioToTimeline={handleAddAudioToTimeline}
-              onUpdateAudioClip={handleUpdateAudioClip}
-              onAddBuiltInSfx={(kind) => {
-                void handleAddBuiltInSfx(kind);
-              }}
-              onUpdateAudioSettings={(patch) =>
-                setAudioSettings((prev) => ({...prev, ...patch}))
-              }
-              onTriggerPipUpload={() => triggerMediaPicker({mode: 'pip'})}
-              onAddRecordedVoiceover={handleAddRecordedVoiceover}
-              onExtractVideoAudio={(clipId) => {
-                void handleExtractVideoAudio(clipId);
-              }}
-              isExtractingAudio={isExtractingAudio}
-              audioToolError={audioToolError}
-              onStartVoiceoverPlayback={handleStartVoiceoverPlayback}
-              onStopVoiceoverPlayback={handleStopVoiceoverPlayback}
-              clipNames={clipNames}
-              aspectRatio={aspectRatio}
-              onCaptureFrameDataUrl={handleCaptureFrameDataUrl}
-              onAddAICaption={handleAddAICaption}
-              onAddAllAICaptions={handleAddAllAICaptions}
-            />
-          </div>
-        </main>
-      )}
+            {/* Bottom 20%: Docked Icon Toolbar & Sub-Option Tray */}
+            <div
+              className={`${
+                activeBottomTool === 'text'
+                  ? 'flex-[34] min-h-[160px] max-h-[38vh]'
+                  : activeBottomTool
+                    ? 'flex-[26] min-h-[136px] max-h-[240px]'
+                    : 'flex-[20] min-h-[80px] max-h-[112px]'
+              } flex flex-col overflow-hidden transition-all duration-150`}
+            >
+              <BottomToolDock
+                activeTool={activeBottomTool}
+                onSelectTool={handleSelectBottomTool}
+                selectedItem={selectedItem}
+                currentTime={currentTime}
+                totalDuration={totalDuration}
+                canSplit={canSplit}
+                canFreeze={canFreeze}
+                onSplitSelected={handleSplitSelected}
+                onInsertHere={() =>
+                  triggerMediaPicker({mode: 'playhead', time: currentTime})
+                }
+                onFreezeFrame={handleFreezeFrame}
+                onDeleteSelected={handleDeleteSelected}
+                videoClips={videoClips}
+                selectedVideoClipId={selectedVideoClipId}
+                transitionTargetClipId={transitionTargetClipId}
+                onSelectVideoClip={(id) => setSelectedItem({track: 'video', id})}
+                onTrimVideoClip={handleTrimVideoClip}
+                onToggleReverseClip={handleToggleReverseClip}
+                onUpdateClipTransition={handleUpdateClipTransition}
+                onApplyTransitionToAll={handleApplyTransitionToAll}
+                motionTransform={effectiveMotionTransform}
+                onUpdateMotionTransform={handleUpdateMotionTransform}
+                onResetMotionTransform={handleResetMotionTransform}
+                effectItems={effectItems}
+                selectedEffect={selectedEffect}
+                onSelectEffectItem={handleSelectEffectItem}
+                onAddTimelineEffect={handleAddTimelineEffect}
+                onUpdateEffectItem={handleUpdateEffectItem}
+                onDeleteEffectItem={handleDeleteEffectItem}
+                filters={effectiveFilters}
+                onUpdateFilters={handleUpdateFilters}
+                onApplyFilterPreset={handleApplyFilterPreset}
+                onResetFilters={handleResetFilters}
+                mediaAssets={mediaAssets}
+                onTriggerMediaUpload={() =>
+                  triggerMediaPicker({
+                    mode: videoClips.length === 0 ? 'end' : 'library',
+                  })
+                }
+                onAddVideoToTimeline={handleAddVideoToTimeline}
+                onAddOverlayToTimeline={handleAddOverlayToTimeline}
+                onRemoveMediaAsset={handleRemoveAsset}
+                overlayLayers={overlayLayers}
+                selectedOverlay={selectedOverlay}
+                onSelectOverlay={handleSelectOverlay}
+                onUpdateOverlay={handleUpdateOverlay}
+                onDeleteOverlay={handleDeleteOverlay}
+                onAddStickerOverlay={handleAddStickerOverlay}
+                onUploadCustomSticker={(file) => {
+                  void handleUploadCustomSticker(file);
+                }}
+                onAddJitLogoWatermark={(corner) => {
+                  void handleAddJitLogoWatermark(corner);
+                }}
+                onUploadCustomLogo={(file, corner) => {
+                  void handleUploadCustomLogo(file, corner);
+                }}
+                bgTargetKey={bgTargetKey}
+                onChangeBgTargetKey={setBgTargetKey}
+                mainBgRemoval={mainBgRemoval}
+                onUpdateMainBgRemoval={handleUpdateMainBgRemoval}
+                onUpdateOverlayBgRemoval={handleUpdateOverlayBgRemoval}
+                onUploadBackgroundReplacement={handleUploadBackgroundReplacement}
+                textOverlays={textOverlays}
+                selectedTextId={selectedTextId}
+                onAddTextOverlay={handleAddTextOverlay}
+                onSelectTextOverlay={handleSelectTextOverlay}
+                onUpdateTextOverlay={handleUpdateTextOverlay}
+                onDeleteTextOverlay={handleDeleteTextOverlay}
+                audioAssets={audioAssets}
+                audioClips={audioClips}
+                audioSettings={audioSettings}
+                selectedAudioClip={selectedAudioClip}
+                beatSync={beatSync}
+                beatAnalyzing={beatAnalyzing}
+                beatError={beatError}
+                onAnalyzeBeats={(clipId) => {
+                  void handleAnalyzeBeats(clipId);
+                }}
+                onClearBeats={handleClearBeats}
+                onSeek={(time) => {
+                  setIsPlaying(false);
+                  setCurrentTime(time);
+                }}
+                onUploadAudioFiles={handleUploadAudioFiles}
+                onAddAudioToTimeline={handleAddAudioToTimeline}
+                onUpdateAudioClip={handleUpdateAudioClip}
+                onAddBuiltInSfx={(kind) => {
+                  void handleAddBuiltInSfx(kind);
+                }}
+                onUpdateAudioSettings={(patch) =>
+                  setAudioSettings((prev) => ({...prev, ...patch}))
+                }
+                onTriggerPipUpload={() => triggerMediaPicker({mode: 'pip'})}
+                onAddRecordedVoiceover={handleAddRecordedVoiceover}
+                onExtractVideoAudio={(clipId) => {
+                  void handleExtractVideoAudio(clipId);
+                }}
+                isExtractingAudio={isExtractingAudio}
+                audioToolError={audioToolError}
+                onStartVoiceoverPlayback={handleStartVoiceoverPlayback}
+                onStopVoiceoverPlayback={handleStopVoiceoverPlayback}
+                clipNames={clipNames}
+                aspectRatio={aspectRatio}
+                onCaptureFrameDataUrl={handleCaptureFrameDataUrl}
+                onAddAICaption={handleAddAICaption}
+                onAddAllAICaptions={handleAddAllAICaptions}
+              />
+            </div>
+          </>
+        )}
+      </main>
 
       <ExportModal
         isOpen={exportModalOpen}
