@@ -305,6 +305,7 @@ export class AudioEffectsGraph {
   readonly destination: AudioNode;
   readonly videoInputGain: GainNode;
   readonly musicInputGain: GainNode;
+  readonly voiceoverInputGain: GainNode;
 
   private readonly videoProc: ChannelProcessor;
   private readonly musicProc: ChannelProcessor;
@@ -333,6 +334,7 @@ export class AudioEffectsGraph {
 
     this.videoInputGain = ctx.createGain();
     this.musicInputGain = ctx.createGain();
+    this.voiceoverInputGain = ctx.createGain();
 
     this.videoProc = createChannelProcessor(ctx);
     this.musicProc = createChannelProcessor(ctx);
@@ -344,6 +346,7 @@ export class AudioEffectsGraph {
     this.masterBus = ctx.createGain();
     this.videoProc.output.connect(this.masterBus);
     this.musicProc.output.connect(this.masterBus);
+    this.voiceoverInputGain.connect(this.masterBus);
 
     this.compressorBypassGain = ctx.createGain();
     this.compressorBypassGain.gain.value = 1;
@@ -414,12 +417,18 @@ export class AudioEffectsGraph {
     videoMuted: boolean;
     musicVolume: number;
     musicMuted: boolean;
+    voiceoverVolume?: number;
+    voiceoverMuted?: boolean;
   }) {
     const now = this.ctx.currentTime;
     const vGain = params.videoMuted ? 0 : Math.max(0, params.videoVolume);
     const mGain = params.musicMuted ? 0 : Math.max(0, params.musicVolume);
+    const voGain = params.voiceoverMuted
+      ? 0
+      : Math.max(0, params.voiceoverVolume ?? 1);
     this.videoInputGain.gain.setTargetAtTime(vGain, now, 0.015);
     this.musicInputGain.gain.setTargetAtTime(mGain, now, 0.015);
+    this.voiceoverInputGain.gain.setTargetAtTime(voGain, now, 0.015);
   }
 
   updateEffects(effects: AudioEffectsConfig) {

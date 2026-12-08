@@ -32,6 +32,7 @@ export const ASPECT_RATIO_DIMENSIONS: Record<
   '16:9': {width: 1920, height: 1080, label: '16:9', subtitle: 'YouTube'},
   '9:16': {width: 1080, height: 1920, label: '9:16', subtitle: 'Reels / Shorts'},
   '1:1': {width: 1440, height: 1440, label: '1:1', subtitle: 'Square'},
+  '4:5': {width: 1080, height: 1350, label: '4:5', subtitle: 'IG Portrait'},
 };
 
 export const FILTER_PRESET_VALUES: Record<
@@ -46,6 +47,26 @@ export const FILTER_PRESET_VALUES: Record<
     hueRotate: 0,
     vignette: 0,
     sharpen: 0,
+    faceGlow: 0,
+  },
+  vibrant: {
+    brightness: 105,
+    contrast: 112,
+    saturation: 148,
+    blur: 0,
+    hueRotate: 0,
+    vignette: 8,
+    sharpen: 16,
+    faceGlow: 0,
+  },
+  hdr: {
+    brightness: 103,
+    contrast: 136,
+    saturation: 124,
+    blur: 0,
+    hueRotate: 0,
+    vignette: 16,
+    sharpen: 38,
     faceGlow: 0,
   },
   bw: {
@@ -404,6 +425,76 @@ function drawCover(
   ctx.drawImage(source, 0, 0, safeSrcW, safeSrcH, drawX, drawY, drawW, drawH);
 }
 
+function drawBlurBackdrop(params: {
+  ctx: CanvasRenderingContext2D;
+  source: CanvasImageSource;
+  srcW: number;
+  srcH: number;
+  canvasWidth: number;
+  canvasHeight: number;
+  rotateDeg: number;
+  flipH: boolean;
+  flipV: boolean;
+  alpha?: number;
+  isExport: boolean;
+}) {
+  const {
+    ctx,
+    source,
+    srcW,
+    srcH,
+    canvasWidth,
+    canvasHeight,
+    rotateDeg,
+    flipH,
+    flipV,
+    alpha = 1,
+    isExport,
+  } = params;
+  if (srcW <= 0 || srcH <= 0 || canvasWidth <= 0 || canvasHeight <= 0) return;
+
+  const blurScratch = getScratchCanvas('blur-bg-backdrop');
+  const maxDim = isExport ? 320 : 200;
+  const downScale = Math.min(1, maxDim / Math.max(canvasWidth, canvasHeight));
+  const bw = Math.max(32, Math.round(canvasWidth * downScale));
+  const bh = Math.max(32, Math.round(canvasHeight * downScale));
+  if (blurScratch.width !== bw || blurScratch.height !== bh) {
+    blurScratch.width = bw;
+    blurScratch.height = bh;
+  }
+
+  const bctx = blurScratch.getContext('2d');
+  if (!bctx) return;
+  bctx.save();
+  resetCanvas2DState(bctx);
+  bctx.clearRect(0, 0, bw, bh);
+
+  const staticRad = (finiteNum(rotateDeg, 0) * Math.PI) / 180;
+  const cosR = Math.abs(Math.cos(staticRad));
+  const sinR = Math.abs(Math.sin(staticRad));
+  const rotW = Math.max(1, srcW * cosR + srcH * sinR);
+  const rotH = Math.max(1, srcW * sinR + srcH * cosR);
+  const coverScale = Math.max(bw / rotW, bh / rotH) * 1.12;
+  const drawW = srcW * coverScale;
+  const drawH = srcH * coverScale;
+
+  bctx.translate(bw / 2, bh / 2);
+  if (staticRad !== 0) bctx.rotate(staticRad);
+  bctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+  bctx.filter = `blur(${isExport ? 9 : 7}px) brightness(72%) saturate(112%)`;
+  bctx.drawImage(source, 0, 0, srcW, srcH, -drawW / 2, -drawH / 2, drawW, drawH);
+  bctx.restore();
+
+  ctx.save();
+  ctx.globalAlpha = clampFinite(alpha, 0, 1, 1);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(blurScratch, 0, 0, canvasWidth, canvasHeight);
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.14)';
+  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+  ctx.restore();
+}
+
 function drawSubtleCheckerboard(
   ctx: CanvasRenderingContext2D,
   w: number,
@@ -702,10 +793,16 @@ function drawTransformedSingleSource(params: {
     return;
   }
 
+  const staticRad = (finiteNum(motionTransform.rotate, 0) * Math.PI) / 180;
+  const cosR = Math.abs(Math.cos(staticRad));
+  const sinR = Math.abs(Math.sin(staticRad));
+  const rotW = Math.max(1, naturalW * cosR + naturalH * sinR);
+  const rotH = Math.max(1, naturalW * sinR + naturalH * cosR);
+
   const baseScale =
     fitMode === 'cover'
-      ? Math.max(canvasWidth / naturalW, canvasHeight / naturalH)
-      : Math.min(canvasWidth / naturalW, canvasHeight / naturalH);
+      ? Math.max(canvasWidth / rotW, canvasHeight / rotH)
+      : Math.min(canvasWidth / rotW, canvasHeight / rotH);
 
   const drawW = finiteNum(naturalW * baseScale, canvasWidth);
   const drawH = finiteNum(naturalH * baseScale, canvasHeight);
@@ -903,6 +1000,18 @@ function drawColorGradingAndVignette(
     ctx.save();
     ctx.globalCompositeOperation = 'soft-light';
     ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+    ctx.restore();
+  } else if (filters.preset === 'hdr') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+    ctx.restore();
+  } else if (filters.preset === 'vibrant') {
+    ctx.save();
+    ctx.globalCompositeOperation = 'overlay';
+    ctx.fillStyle = 'rgba(244, 63, 94, 0.10)';
     ctx.fillRect(0, 0, canvasWidth, canvasHeight);
     ctx.restore();
   }
@@ -2638,6 +2747,34 @@ export function renderEditorFrame(params: {
       transition.type !== 'none'
     ) {
       const {w: ow, h: oh} = getMediaDims(outgoingSource);
+      if (fitMode === 'blur-bg' && mainBgRemoval.mode === 'none') {
+        drawBlurBackdrop({
+          ctx,
+          source: outgoingSource,
+          srcW: ow,
+          srcH: oh,
+          canvasWidth,
+          canvasHeight,
+          rotateDeg: effectiveOutgoingMotion.rotate,
+          flipH: effectiveOutgoingMotion.flipH,
+          flipV: effectiveOutgoingMotion.flipV,
+          alpha: 1 - clampFinite(transitionProgress, 0, 1, 0),
+          isExport,
+        });
+        drawBlurBackdrop({
+          ctx,
+          source: primarySource,
+          srcW: pw,
+          srcH: ph,
+          canvasWidth,
+          canvasHeight,
+          rotateDeg: effectivePrimaryMotion.rotate,
+          flipH: effectivePrimaryMotion.flipH,
+          flipV: effectivePrimaryMotion.flipV,
+          alpha: clampFinite(transitionProgress, 0, 1, 0),
+          isExport,
+        });
+      }
       const outgoingCutout =
         mainBgRemoval.mode !== 'none'
           ? resolveCutoutSource({
@@ -2675,6 +2812,21 @@ export function renderEditorFrame(params: {
         isExport,
       });
     } else {
+      if (fitMode === 'blur-bg' && mainBgRemoval.mode === 'none') {
+        drawBlurBackdrop({
+          ctx,
+          source: primarySource,
+          srcW: pw,
+          srcH: ph,
+          canvasWidth,
+          canvasHeight,
+          rotateDeg: effectivePrimaryMotion.rotate,
+          flipH: effectivePrimaryMotion.flipH,
+          flipV: effectivePrimaryMotion.flipV,
+          alpha: 1,
+          isExport,
+        });
+      }
       drawTransformedSingleSource({
         ctx,
         canvasWidth,
@@ -2825,6 +2977,14 @@ export function renderEditorFrame(params: {
     const overlayRotationRad =
       (((overlay.rotation ?? 0) + anim.rotateDeg) * Math.PI) / 180;
 
+    const borderRadiusPct = !isStickerLike
+      ? clampFinite(overlay.borderRadius, 0, 50, 0)
+      : 0;
+    const cornerRadiusPx =
+      borderRadiusPct > 0
+        ? (Math.min(drawW, drawH) / 2) * (borderRadiusPct / 50)
+        : 0;
+
     if (applyImageOnlyVisualFx) {
       const ovDur = Math.max(0.1, overlay.endTime - overlay.startTime);
       const ovProg = Math.max(
@@ -2865,6 +3025,10 @@ export function renderEditorFrame(params: {
       }
       ctx.scale(sx, sy);
       ctx.filter = buildCanvasFilterString(filters);
+      if (cornerRadiusPx > 0.5) {
+        drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, cornerRadiusPx);
+        ctx.clip();
+      }
       if (isStickerLike) {
         ctx.drawImage(cutout, -drawW / 2, -drawH / 2, drawW, drawH);
       } else {
@@ -2890,6 +3054,10 @@ export function renderEditorFrame(params: {
         anim.scaleMult * anim.scaleXMult * stickerPulse,
         anim.scaleMult * anim.scaleYMult * stickerPulse
       );
+      if (cornerRadiusPx > 0.5) {
+        drawRoundedRect(ctx, -drawW / 2, -drawH / 2, drawW, drawH, cornerRadiusPx);
+        ctx.clip();
+      }
       if (isStickerLike) {
         ctx.drawImage(cutout, -drawW / 2, -drawH / 2, drawW, drawH);
       } else {

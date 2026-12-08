@@ -37,6 +37,7 @@ const ASPECT_OPTIONS: Array<{
   {value: '16:9', label: '16:9', tag: 'YouTube'},
   {value: '9:16', label: '9:16', tag: 'Reels / TikTok'},
   {value: '1:1', label: '1:1', tag: 'Square'},
+  {value: '4:5', label: '4:5', tag: 'IG Portrait'},
 ];
 
 export function Header({
@@ -147,6 +148,24 @@ export function Header({
           </span>
         </button>
 
+        {/* Quick 1-click Blur BG Fill Toggle */}
+        <button
+          type="button"
+          onClick={() =>
+            onFitModeChange(fitMode === 'blur-bg' ? 'contain' : 'blur-bg')
+          }
+          aria-pressed={fitMode === 'blur-bg'}
+          title="Fill portrait/square bars with blurred video background"
+          className={`inline-flex items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+            fitMode === 'blur-bg'
+              ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+              : 'border-zinc-700/80 bg-[#0D1015] text-zinc-300 hover:bg-zinc-800'
+          }`}
+        >
+          <span className="sm:hidden">Blur</span>
+          <span className="hidden sm:inline">Blur BG</span>
+        </button>
+
         {/* Aspect Ratio Selector Dropdown (anchored outside canvas) */}
         <div ref={menuRef} className="relative shrink-0">
           <button
@@ -209,7 +228,7 @@ export function Header({
                 <span className="block px-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
                   Frame Scaling
                 </span>
-                <div className="grid grid-cols-2 gap-1">
+                <div className="grid grid-cols-3 gap-1">
                   <button
                     type="button"
                     onClick={() => onFitModeChange('contain')}
@@ -233,6 +252,18 @@ export function Header({
                     }`}
                   >
                     Fill
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onFitModeChange('blur-bg')}
+                    aria-pressed={fitMode === 'blur-bg'}
+                    className={`py-1 rounded-md text-[11px] font-medium border transition-colors ${
+                      fitMode === 'blur-bg'
+                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                        : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:bg-zinc-800'
+                    }`}
+                  >
+                    Blur BG
                   </button>
                 </div>
               </div>

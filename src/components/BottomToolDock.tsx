@@ -1,4 +1,4 @@
-import {useRef, useState, type ChangeEvent} from 'react';
+import {useEffect, useRef, useState, type ChangeEvent} from 'react';
 import {
   ArrowLeftRight,
   Award,
@@ -16,17 +16,20 @@ import {
   Gauge,
   Image as ImageIcon,
   Layers,
+  Mic,
   Minus,
   Music,
   Play,
   Plus,
   RotateCcw,
+  RotateCw,
   Scissors,
   Search,
   Sliders,
   Smile,
   Snowflake,
   Sparkles,
+  Square,
   Trash2,
   Type as TypeIcon,
   Upload,
@@ -132,6 +135,7 @@ interface BottomToolDockProps {
   // Media, PIP & BG Cut
   mediaAssets: MediaAsset[];
   onTriggerMediaUpload: () => void;
+  onTriggerPipUpload: () => void;
   onAddVideoToTimeline: (asset: MediaAsset) => void;
   onAddOverlayToTimeline: (asset: MediaAsset) => void;
   onRemoveMediaAsset: (id: string) => void;
@@ -176,6 +180,16 @@ interface BottomToolDockProps {
   onUpdateAudioClip: (id: string, patch: Partial<TimelineAudioClip>) => void;
   onAddBuiltInSfx: (kind: BuiltInSfxKind) => void;
   onUpdateAudioSettings: (patch: Partial<AudioSettings>) => void;
+  onAddRecordedVoiceover: (
+    blob: Blob,
+    startTime: number,
+    durationSec: number
+  ) => void;
+  onExtractVideoAudio: (clipId?: string) => Promise<void> | void;
+  isExtractingAudio: boolean;
+  audioToolError: string | null;
+  onStartVoiceoverPlayback: (atTime: number) => void;
+  onStopVoiceoverPlayback: () => void;
   // AI Studio
   clipNames: string[];
   aspectRatio: AspectRatioPreset;
@@ -206,14 +220,16 @@ const FILTER_PRESETS: Array<{
   swatch: string;
 }> = [
   {id: 'none', label: 'Original', swatch: 'from-zinc-600 to-zinc-800'},
+  {id: 'cinematic', label: 'Cinematic', swatch: 'from-amber-700 to-slate-800'},
+  {id: 'vibrant', label: 'Vibrant', swatch: 'from-rose-500 to-amber-400'},
+  {id: 'warm', label: 'Warm', swatch: 'from-orange-400 to-amber-700'},
+  {id: 'hdr', label: 'HDR', swatch: 'from-sky-400 to-indigo-600'},
+  {id: 'bw', label: 'B&W', swatch: 'from-zinc-300 to-zinc-700'},
   {id: 'teal-orange', label: 'Teal & Orange', swatch: 'from-cyan-500 to-orange-500'},
   {id: 'cyberpunk', label: 'Cyberpunk', swatch: 'from-fuchsia-500 to-cyan-400'},
   {id: 'noir', label: 'Noir B&W', swatch: 'from-zinc-200 to-zinc-900'},
   {id: 'warm-sunset', label: 'Sunset', swatch: 'from-amber-400 to-rose-500'},
-  {id: 'cinematic', label: 'Cinema', swatch: 'from-amber-700 to-slate-800'},
   {id: 'vintage', label: 'Vintage', swatch: 'from-yellow-700 to-stone-700'},
-  {id: 'bw', label: 'B&W', swatch: 'from-zinc-300 to-zinc-700'},
-  {id: 'warm', label: 'Warm', swatch: 'from-orange-400 to-amber-700'},
   {id: 'glitch', label: 'Glitch', swatch: 'from-emerald-400 to-purple-600'},
 ];
 
@@ -273,7 +289,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
 
   const [trimSection, setTrimSection] = useState<'edit' | 'transition'>('edit');
   const [musicSection, setMusicSection] = useState<
-    'tracks' | 'mix' | 'fx' | 'beats'
+    'tracks' | 'voiceover' | 'mix' | 'fx' | 'beats'
   >('tracks');
   const [effectSection, setEffectSection] = useState<
     'fx34' | 'weather' | 'motion' | 'selected'
@@ -289,6 +305,19 @@ export function BottomToolDock(props: BottomToolDockProps) {
   const [previewingSfx, setPreviewingSfx] = useState<BuiltInSfxKind | null>(
     null
   );
+
+  // Voiceover Mic Recorder State
+  const [isRecordingVo, setIsRecordingVo] = useState(false);
+  const [voRecordElapsed, setVoRecordElapsed] = useState(0);
+  const [voError, setVoError] = useState<string | null>(null);
+  const [voSyncPlayback, setVoSyncPlayback] = useState(true);
+  const voRecorderRef = useRef<MediaRecorder | null>(null);
+  const voStreamRef = useRef<MediaStream | null>(null);
+  const voChunksRef = useRef<BlobPart[]>([]);
+  const voTimerRef = useRef<number | null>(null);
+  const voStartTimelineRef = useRef<number>(0);
+  const voStartPerfRef = useRef<number>(0);
+  const voCancelFlagRef = useRef<boolean>(false);
 
   // AI Studio local state
   const [aiTopic, setAiTopic] = useState('');
@@ -378,6 +407,132 @@ export function BottomToolDock(props: BottomToolDockProps) {
       props.onUploadCustomLogo(file, logoCorner);
       event.target.value = '';
     }
+  };
+
+  const stopMicHardware = () => {
+    if (voTimerRef.current !== null) {
+      window.clearInterval(voTimerRef.current);
+      voTimerRef.current = null;
+    }
+    if (voStreamRef.current) {
+      voStreamRef.current.getTracks().forEach((t) => t.stop());
+      voStreamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      voCancelFlagRef.current = true;
+      if (voRecorderRef.current && voRecorderRef.current.state !== 'inactive') {
+        try {
+          voRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stopMicHardware();
+    };
+  }, []);
+
+  const handleStartVoiceoverRecording = async () => {
+    if (isRecordingVo) return;
+    setVoError(null);
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setVoError('Microphone recording is unavailable in this browser.');
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      voStreamRef.current = stream;
+      voChunksRef.current = [];
+      voCancelFlagRef.current = false;
+      const startAt = Math.max(0, Number(props.currentTime.toFixed(2)));
+      voStartTimelineRef.current = startAt;
+
+      const mimeCandidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+      ];
+      const chosenMime = mimeCandidates.find((m) =>
+        MediaRecorder.isTypeSupported(m)
+      );
+      const recorder = chosenMime
+        ? new MediaRecorder(stream, {mimeType: chosenMime})
+        : new MediaRecorder(stream);
+      voRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          voChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const durSec = Math.max(
+          0.25,
+          (performance.now() - voStartPerfRef.current) / 1000
+        );
+        const blobType =
+          recorder.mimeType || chosenMime || 'audio/webm';
+        const blob = new Blob(voChunksRef.current, {type: blobType});
+        voChunksRef.current = [];
+        stopMicHardware();
+        setIsRecordingVo(false);
+        setVoRecordElapsed(0);
+        props.onStopVoiceoverPlayback();
+
+        if (!voCancelFlagRef.current && blob.size > 0) {
+          props.onAddRecordedVoiceover(blob, voStartTimelineRef.current, durSec);
+        }
+      };
+
+      voStartPerfRef.current = performance.now();
+      setVoRecordElapsed(0);
+      setIsRecordingVo(true);
+      recorder.start(200);
+      if (voSyncPlayback && props.totalDuration > 0) {
+        props.onStartVoiceoverPlayback(startAt);
+      }
+      voTimerRef.current = window.setInterval(() => {
+        setVoRecordElapsed((performance.now() - voStartPerfRef.current) / 1000);
+      }, 100);
+    } catch (err) {
+      stopMicHardware();
+      setIsRecordingVo(false);
+      setVoError(
+        err instanceof Error
+          ? err.message || 'Microphone access denied.'
+          : 'Microphone access denied.'
+      );
+    }
+  };
+
+  const handleStopVoiceoverRecording = (cancel = false) => {
+    voCancelFlagRef.current = cancel;
+    if (voRecorderRef.current && voRecorderRef.current.state !== 'inactive') {
+      try {
+        voRecorderRef.current.stop();
+        return;
+      } catch {
+        // fallback cleanup
+      }
+    }
+    stopMicHardware();
+    setIsRecordingVo(false);
+    setVoRecordElapsed(0);
+    props.onStopVoiceoverPlayback();
   };
 
   const handleCopy = async (key: string, text: string) => {
@@ -574,7 +729,8 @@ export function BottomToolDock(props: BottomToolDockProps) {
             (
               [
                 {id: 'tracks', label: 'Tracks & SFX'},
-                {id: 'mix', label: 'Volume & Fade'},
+                {id: 'voiceover', label: 'Voiceover 🎙️'},
+                {id: 'mix', label: 'Volume & Mix'},
                 {id: 'fx', label: 'Studio FX'},
                 {id: 'beats', label: 'Beat Sync'},
               ] as const
@@ -709,7 +865,35 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] font-semibold whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Insert Here (+)</span>
+                    <span>+ Insert Clip</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={!activeVideoClip}
+                    onClick={() => {
+                      const norm =
+                        (((Math.round(props.motionTransform.rotate / 90) * 90) %
+                          360) +
+                          360) %
+                        360;
+                      const next = (norm + 90) % 360;
+                      props.onUpdateMotionTransform({rotate: next});
+                    }}
+                    title="Rotate clip 90 degrees clockwise (0° → 90° → 180° → 270°)"
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                      !activeVideoClip
+                        ? 'border-zinc-800 bg-zinc-900/50 text-zinc-600 cursor-not-allowed'
+                        : ((Math.round(props.motionTransform.rotate) % 360) +
+                              360) %
+                              360 !==
+                            0
+                          ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-200 hover:bg-cyan-500/30'
+                          : 'border-zinc-700 bg-[#0D1015] hover:bg-zinc-800 text-zinc-200'
+                    }`}
+                  >
+                    <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Rotate 90°</span>
                   </button>
 
                   <button
@@ -919,15 +1103,22 @@ export function BottomToolDock(props: BottomToolDockProps) {
                         <div className="flex justify-between text-[10px] text-zinc-400">
                           <span>Clip Rotate</span>
                           <span className="font-mono text-zinc-200">
-                            {props.motionTransform.rotate}°
+                            {((Math.round(props.motionTransform.rotate) % 360) +
+                              360) %
+                              360}
+                            °
                           </span>
                         </div>
                         <input
                           type="range"
-                          min={-180}
-                          max={180}
+                          min={0}
+                          max={359}
                           step={1}
-                          value={props.motionTransform.rotate}
+                          value={
+                            ((Math.round(props.motionTransform.rotate) % 360) +
+                              360) %
+                            360
+                          }
                           onChange={(e) =>
                             props.onUpdateMotionTransform({
                               rotate: Number(e.target.value),
@@ -1088,6 +1279,42 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     <span>Upload MP3 / WAV</span>
                   </button>
 
+                  <button
+                    type="button"
+                    disabled={
+                      props.isExtractingAudio ||
+                      !activeVideoClip ||
+                      activeVideoClip.kind !== 'video'
+                    }
+                    onClick={() => {
+                      void props.onExtractVideoAudio(activeVideoClip?.id);
+                    }}
+                    title="Extract audio waveform track from the selected video clip"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      props.isExtractingAudio ||
+                      !activeVideoClip ||
+                      activeVideoClip.kind !== 'video'
+                        ? 'border-zinc-800 bg-zinc-900/50 text-zinc-600 cursor-not-allowed'
+                        : 'border-cyan-500/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200'
+                    }`}
+                  >
+                    <Music className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {props.isExtractingAudio
+                        ? 'Extracting...'
+                        : 'Extract Audio'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMusicSection('voiceover')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-rose-500/45 bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200 whitespace-nowrap shrink-0"
+                  >
+                    <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Record Voiceover</span>
+                  </button>
+
                   {props.audioAssets.map((asset) => (
                     <button
                       key={asset.id}
@@ -1103,6 +1330,12 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     </button>
                   ))}
                 </div>
+
+                {props.audioToolError && (
+                  <p className="text-[10px] text-rose-400">
+                    {props.audioToolError}
+                  </p>
+                )}
 
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
                   <span className="text-[10px] font-semibold uppercase text-zinc-500 whitespace-nowrap shrink-0">
@@ -1153,86 +1386,269 @@ export function BottomToolDock(props: BottomToolDockProps) {
               </div>
             )}
 
-            {musicSection === 'mix' && (
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div className="rounded-md border border-zinc-800 bg-[#0D1015] p-2">
-                  <div className="flex items-center justify-between text-[10px] mb-1">
-                    <span className="text-zinc-300 font-medium">Video Vol</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-zinc-200">
-                        {Math.round(props.audioSettings.videoVolume * 100)}%
+            {musicSection === 'voiceover' && (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {!isRecordingVo ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleStartVoiceoverRecording();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-rose-400/70 bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
+                    >
+                      <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Start Mic Recording</span>
+                    </button>
+                  ) : (
+                    <>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-rose-500/60 bg-rose-950/70 text-rose-200 font-mono text-[11px] font-semibold">
+                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                        <span>REC {voRecordElapsed.toFixed(1)}s</span>
                       </span>
                       <button
                         type="button"
-                        onClick={() =>
-                          props.onUpdateAudioSettings({
-                            videoMuted: !props.audioSettings.videoMuted,
-                          })
-                        }
-                        aria-label="Toggle video mute"
-                        className="text-zinc-300 hover:text-white"
+                        onClick={() => handleStopVoiceoverRecording(false)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0"
                       >
-                        {props.audioSettings.videoMuted ? (
-                          <VolumeX className="w-3.5 h-3.5 text-rose-400" />
-                        ) : (
-                          <Volume2 className="w-3.5 h-3.5" />
-                        )}
+                        <Square className="w-3 h-3 fill-current" aria-hidden="true" />
+                        <span>Stop &amp; Insert</span>
                       </button>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={props.audioSettings.videoVolume}
-                    onChange={(e) =>
-                      props.onUpdateAudioSettings({
-                        videoVolume: Number(e.target.value),
-                      })
+                      <button
+                        type="button"
+                        onClick={() => handleStopVoiceoverRecording(true)}
+                        className="px-2.5 py-1.5 rounded-md border border-zinc-700 bg-[#0D1015] text-zinc-300 hover:text-white text-[11px]"
+                      >
+                        Cancel
+                      </button>
+                    </>
+                  )}
+
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-zinc-800 bg-[#0D1015] text-[10px] text-zinc-200 whitespace-nowrap shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={voSyncPlayback}
+                      disabled={isRecordingVo}
+                      onChange={(e) => setVoSyncPlayback(e.target.checked)}
+                      className="accent-rose-500"
+                    />
+                    <span>Play video while recording</span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-zinc-800 bg-[#0D1015] text-[10px] text-zinc-200 whitespace-nowrap shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={props.audioSettings.autoDuckingEnabled}
+                      onChange={(e) =>
+                        props.onUpdateAudioSettings({
+                          autoDuckingEnabled: e.target.checked,
+                        })
+                      }
+                      className="accent-blue-500"
+                    />
+                    <span>Auto-Duck Music</span>
+                  </label>
+
+                  <button
+                    type="button"
+                    disabled={
+                      props.isExtractingAudio ||
+                      !activeVideoClip ||
+                      activeVideoClip.kind !== 'video'
                     }
-                    className="w-full accent-blue-500"
-                  />
+                    onClick={() => {
+                      void props.onExtractVideoAudio(activeVideoClip?.id);
+                    }}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                      props.isExtractingAudio ||
+                      !activeVideoClip ||
+                      activeVideoClip.kind !== 'video'
+                        ? 'border-zinc-800 bg-zinc-900/50 text-zinc-600 cursor-not-allowed'
+                        : 'border-cyan-500/45 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200'
+                    }`}
+                  >
+                    <Music className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>
+                      {props.isExtractingAudio
+                        ? 'Extracting...'
+                        : 'Extract Clip Audio'}
+                    </span>
+                  </button>
                 </div>
 
-                <div className="rounded-md border border-zinc-800 bg-[#0D1015] p-2">
-                  <div className="flex items-center justify-between text-[10px] mb-1">
-                    <span className="text-zinc-300 font-medium">Music Vol</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-zinc-200">
-                        {Math.round(props.audioSettings.musicVolume * 100)}%
+                {(voError || props.audioToolError) && (
+                  <p className="text-[10px] text-rose-400">
+                    {voError || props.audioToolError}
+                  </p>
+                )}
+
+                <p className="text-[10px] text-zinc-400">
+                  Voiceover clips record directly to Track 2 at{' '}
+                  <span className="font-mono text-zinc-200">
+                    {formatTime(props.currentTime)}
+                  </span>{' '}
+                  and automatically lower background music when Auto-Ducking is enabled.
+                </p>
+              </div>
+            )}
+
+            {musicSection === 'mix' && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="rounded-md border border-zinc-800 bg-[#0D1015] p-2">
+                    <div className="flex items-center justify-between text-[10px] mb-1">
+                      <span className="text-zinc-300 font-medium">
+                        Original Video Vol
                       </span>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          props.onUpdateAudioSettings({
-                            musicMuted: !props.audioSettings.musicMuted,
-                          })
-                        }
-                        aria-label="Toggle music mute"
-                        className="text-zinc-300 hover:text-white"
-                      >
-                        {props.audioSettings.musicMuted ? (
-                          <VolumeX className="w-3.5 h-3.5 text-rose-400" />
-                        ) : (
-                          <Volume2 className="w-3.5 h-3.5" />
-                        )}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-zinc-200">
+                          {Math.round(props.audioSettings.videoVolume * 100)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            props.onUpdateAudioSettings({
+                              videoMuted: !props.audioSettings.videoMuted,
+                            })
+                          }
+                          aria-label="Toggle video mute"
+                          className="text-zinc-300 hover:text-white"
+                        >
+                          {props.audioSettings.videoMuted ? (
+                            <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={props.audioSettings.videoVolume}
+                      onChange={(e) =>
+                        props.onUpdateAudioSettings({
+                          videoVolume: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={props.audioSettings.musicVolume}
-                    onChange={(e) =>
-                      props.onUpdateAudioSettings({
-                        musicVolume: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-emerald-500"
-                  />
+
+                  <div className="rounded-md border border-zinc-800 bg-[#0D1015] p-2">
+                    <div className="flex items-center justify-between text-[10px] mb-1">
+                      <span className="text-zinc-300 font-medium">Music Vol</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-zinc-200">
+                          {Math.round(props.audioSettings.musicVolume * 100)}%
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            props.onUpdateAudioSettings({
+                              musicMuted: !props.audioSettings.musicMuted,
+                            })
+                          }
+                          aria-label="Toggle music mute"
+                          className="text-zinc-300 hover:text-white"
+                        >
+                          {props.audioSettings.musicMuted ? (
+                            <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={props.audioSettings.musicVolume}
+                      onChange={(e) =>
+                        props.onUpdateAudioSettings({
+                          musicVolume: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-emerald-500"
+                    />
+                  </div>
+
+                  <div className="rounded-md border border-zinc-800 bg-[#0D1015] p-2">
+                    <div className="flex items-center justify-between text-[10px] mb-1">
+                      <span className="text-rose-200 font-medium">
+                        Voiceover Vol
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-zinc-200">
+                          {Math.round(
+                            props.audioSettings.voiceoverVolume * 100
+                          )}
+                          %
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            props.onUpdateAudioSettings({
+                              voiceoverMuted:
+                                !props.audioSettings.voiceoverMuted,
+                            })
+                          }
+                          aria-label="Toggle voiceover mute"
+                          className="text-zinc-300 hover:text-white"
+                        >
+                          {props.audioSettings.voiceoverMuted ? (
+                            <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+                          ) : (
+                            <Volume2 className="w-3.5 h-3.5 text-rose-300" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={props.audioSettings.voiceoverVolume}
+                      onChange={(e) =>
+                        props.onUpdateAudioSettings({
+                          voiceoverVolume: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-rose-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 rounded-md border border-zinc-800 bg-[#0D1015] px-2.5 py-1.5">
+                  <label className="inline-flex items-center gap-2 text-[11px] text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={props.audioSettings.autoDuckingEnabled}
+                      onChange={(e) =>
+                        props.onUpdateAudioSettings({
+                          autoDuckingEnabled: e.target.checked,
+                        })
+                      }
+                      className="accent-blue-500"
+                    />
+                    <span className="font-medium">
+                      Auto-Ducking (Lower music &amp; BG video while Voiceover plays)
+                    </span>
+                  </label>
+                  <span
+                    className={`text-[10px] font-mono ${
+                      props.audioSettings.autoDuckingEnabled
+                        ? 'text-blue-300'
+                        : 'text-zinc-500'
+                    }`}
+                  >
+                    {props.audioSettings.autoDuckingEnabled ? 'ON' : 'OFF'}
+                  </span>
                 </div>
 
                 {props.selectedAudioClip ? (
@@ -2749,45 +3165,53 @@ export function BottomToolDock(props: BottomToolDockProps) {
               })}
             </div>
 
-            {/* Fine-Tuning Sliders */}
-            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pt-1 border-t border-zinc-800/70">
-              {(
-                [
-                  {key: 'brightness', label: 'Bright', min: 50, max: 160},
-                  {key: 'contrast', label: 'Contrast', min: 50, max: 180},
-                  {key: 'saturation', label: 'Sat', min: 0, max: 200},
-                  {key: 'vignette', label: 'Vignette', min: 0, max: 100},
-                  {key: 'sharpen', label: 'Sharp', min: 0, max: 100},
-                ] as const
-              ).map((slider) => (
-                <div key={slider.key} className="w-28 shrink-0">
-                  <div className="flex justify-between text-[9px] text-zinc-400">
-                    <span>{slider.label}</span>
-                    <span className="font-mono text-zinc-200">
-                      {props.filters[slider.key]}
-                    </span>
+            {/* Color & Light Adjust Sliders */}
+            <div className="pt-1 border-t border-zinc-800/70 space-y-1">
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-semibold uppercase tracking-wider text-zinc-400">
+                  Color &amp; Light Adjust
+                </span>
+                <button
+                  type="button"
+                  onClick={props.onResetFilters}
+                  className="px-2 py-0.5 rounded border border-zinc-700 bg-[#0D1015] text-[10px] font-medium text-zinc-300 hover:text-white"
+                >
+                  Reset
+                </button>
+              </div>
+              <div className="flex items-center gap-3 overflow-x-auto no-scrollbar pb-0.5">
+                {(
+                  [
+                    {key: 'brightness', label: 'Brightness', min: 50, max: 160},
+                    {key: 'contrast', label: 'Contrast', min: 50, max: 180},
+                    {key: 'saturation', label: 'Saturation', min: 0, max: 200},
+                    {key: 'sharpen', label: 'Sharpen', min: 0, max: 100},
+                    {key: 'vignette', label: 'Vignette', min: 0, max: 100},
+                    {key: 'faceGlow', label: 'Face Glow', min: 0, max: 100},
+                  ] as const
+                ).map((slider) => (
+                  <div key={slider.key} className="w-28 shrink-0">
+                    <div className="flex justify-between text-[9px] text-zinc-400">
+                      <span>{slider.label}</span>
+                      <span className="font-mono text-zinc-200">
+                        {props.filters[slider.key]}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={slider.min}
+                      max={slider.max}
+                      value={props.filters[slider.key]}
+                      onChange={(e) =>
+                        props.onUpdateFilters({
+                          [slider.key]: Number(e.target.value),
+                        })
+                      }
+                      className="w-full accent-blue-500"
+                    />
                   </div>
-                  <input
-                    type="range"
-                    min={slider.min}
-                    max={slider.max}
-                    value={props.filters[slider.key]}
-                    onChange={(e) =>
-                      props.onUpdateFilters({
-                        [slider.key]: Number(e.target.value),
-                      })
-                    }
-                    className="w-full accent-blue-500"
-                  />
-                </div>
-              ))}
-              <button
-                type="button"
-                onClick={props.onResetFilters}
-                className="px-2.5 py-1 rounded border border-zinc-700 bg-[#0D1015] text-[10px] font-medium text-zinc-300 hover:text-white shrink-0"
-              >
-                Reset
-              </button>
+                ))}
+              </div>
             </div>
           </div>
         )}
@@ -2892,6 +3316,15 @@ export function BottomToolDock(props: BottomToolDockProps) {
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
                   <button
                     type="button"
+                    onClick={props.onTriggerPipUpload}
+                    className="shrink-0 h-14 px-3 rounded-lg border border-dashed border-sky-500/60 bg-sky-500/10 hover:bg-sky-500/20 hover:border-sky-400 text-sky-100 flex items-center gap-1.5 text-[11px] font-semibold"
+                  >
+                    <Plus className="w-4 h-4 text-sky-400" />
+                    <span>+ Add PIP Video</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={props.onTriggerMediaUpload}
                     className="shrink-0 h-14 px-3 rounded-lg border border-dashed border-zinc-600 bg-[#0D1015] hover:border-blue-400 text-zinc-200 flex items-center gap-1.5 text-[11px] font-medium"
                   >
@@ -2954,73 +3387,170 @@ export function BottomToolDock(props: BottomToolDockProps) {
                 </div>
 
                 {props.selectedOverlay && (
-                  <div className="flex items-center gap-3 pt-1 border-t border-zinc-800/70">
-                    <span className="text-[10px] text-sky-300 font-medium truncate max-w-[100px]">
-                      {props.selectedOverlay.name}
-                    </span>
-                    <div className="flex-1">
-                      <div className="flex justify-between text-[9px] text-zinc-400">
-                        <span>Size</span>
-                        <span className="font-mono">
-                          {Math.round(props.selectedOverlay.width * 100)}%
-                        </span>
+                  <div className="space-y-1.5 pt-1 border-t border-zinc-800/70">
+                    <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar">
+                      <span className="text-[10px] text-sky-300 font-medium truncate max-w-[90px] shrink-0">
+                        {props.selectedOverlay.name}
+                      </span>
+                      <div className="w-24 shrink-0">
+                        <div className="flex justify-between text-[9px] text-zinc-400">
+                          <span>Size</span>
+                          <span className="font-mono">
+                            {Math.round(props.selectedOverlay.width * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.08}
+                          max={1}
+                          step={0.02}
+                          value={props.selectedOverlay.width}
+                          onChange={(e) =>
+                            props.onUpdateOverlay(props.selectedOverlay!.id, {
+                              width: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-sky-500"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={0.08}
-                        max={1}
-                        step={0.02}
-                        value={props.selectedOverlay.width}
-                        onChange={(e) =>
-                          props.onUpdateOverlay(props.selectedOverlay!.id, {
-                            width: Number(e.target.value),
-                          })
-                        }
-                        className="w-full accent-sky-500"
-                      />
-                    </div>
-                    <div className="flex-1">
-                      <div className="flex justify-between text-[9px] text-zinc-400">
-                        <span>Opacity</span>
-                        <span className="font-mono">
-                          {Math.round(props.selectedOverlay.opacity * 100)}%
-                        </span>
+                      <div className="w-24 shrink-0">
+                        <div className="flex justify-between text-[9px] text-zinc-400">
+                          <span>Opacity</span>
+                          <span className="font-mono">
+                            {Math.round(props.selectedOverlay.opacity * 100)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.1}
+                          max={1}
+                          step={0.05}
+                          value={props.selectedOverlay.opacity}
+                          onChange={(e) =>
+                            props.onUpdateOverlay(props.selectedOverlay!.id, {
+                              opacity: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-sky-500"
+                        />
                       </div>
-                      <input
-                        type="range"
-                        min={0.1}
-                        max={1}
-                        step={0.05}
-                        value={props.selectedOverlay.opacity}
-                        onChange={(e) =>
-                          props.onUpdateOverlay(props.selectedOverlay!.id, {
-                            opacity: Number(e.target.value),
-                          })
+                      <div className="w-24 shrink-0">
+                        <div className="flex justify-between text-[9px] text-zinc-400">
+                          <span>Radius</span>
+                          <span className="font-mono">
+                            {Math.round(props.selectedOverlay.borderRadius ?? 0)}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={50}
+                          step={1}
+                          value={props.selectedOverlay.borderRadius ?? 0}
+                          onChange={(e) =>
+                            props.onUpdateOverlay(props.selectedOverlay!.id, {
+                              borderRadius: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-sky-400"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ov = props.selectedOverlay!;
+                          const nextMode =
+                            ov.bgRemoval.mode === 'chroma-key'
+                              ? 'none'
+                              : 'chroma-key';
+                          props.onUpdateOverlayBgRemoval(ov.id, {
+                            mode: nextMode,
+                            replacementType: 'transparent',
+                          });
+                        }}
+                        title="1-Click Green/Blue Screen Chroma Key removal"
+                        className={`px-2 py-1 rounded border text-[10px] font-medium whitespace-nowrap shrink-0 transition-colors ${
+                          props.selectedOverlay.bgRemoval.mode === 'chroma-key'
+                            ? 'border-emerald-400 bg-emerald-500/25 text-emerald-200'
+                            : 'border-zinc-700 bg-[#0D1015] text-zinc-200 hover:border-emerald-400'
+                        }`}
+                      >
+                        Chroma Key
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          props.onChangeBgTargetKey(props.selectedOverlay!.id);
+                          setPipSection('bg');
+                        }}
+                        className="px-2 py-1 rounded border border-zinc-700 text-[10px] text-zinc-200 hover:border-blue-400 whitespace-nowrap shrink-0"
+                      >
+                        <Eraser className="w-3 h-3 inline mr-1" />
+                        BG Cut
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          props.onDeleteOverlay(props.selectedOverlay!.id)
                         }
-                        className="w-full accent-sky-500"
-                      />
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/45 bg-rose-500/15 hover:bg-rose-600 text-rose-200 hover:text-white text-[10px] font-semibold whitespace-nowrap shrink-0"
+                      >
+                        <Trash2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Delete PIP</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        props.onChangeBgTargetKey(props.selectedOverlay!.id);
-                        setPipSection('bg');
-                      }}
-                      className="px-2 py-1 rounded border border-zinc-700 text-[10px] text-zinc-200 hover:border-blue-400 shrink-0"
-                    >
-                      <Eraser className="w-3 h-3 inline mr-1" />
-                      BG Cut
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        props.onDeleteOverlay(props.selectedOverlay!.id)
-                      }
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-rose-500/45 bg-rose-500/15 hover:bg-rose-600 text-rose-200 hover:text-white text-[10px] font-semibold shrink-0"
-                    >
-                      <Trash2 className="w-3 h-3" aria-hidden="true" />
-                      <span>Delete PIP</span>
-                    </button>
+
+                    {props.selectedOverlay.bgRemoval.mode === 'chroma-key' && (
+                      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                        {CHROMA_SWATCHES.map((sw) => (
+                          <button
+                            key={sw.hex}
+                            type="button"
+                            onClick={() =>
+                              props.onUpdateOverlayBgRemoval(
+                                props.selectedOverlay!.id,
+                                {keyColor: sw.hex}
+                              )
+                            }
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] shrink-0 ${
+                              props.selectedOverlay!.bgRemoval.keyColor ===
+                              sw.hex
+                                ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                                : 'border-zinc-700 bg-[#0D1015] text-zinc-200'
+                            }`}
+                          >
+                            <span
+                              className="w-3 h-3 rounded-sm"
+                              style={{backgroundColor: sw.hex}}
+                            />
+                            {sw.label}
+                          </button>
+                        ))}
+                        <div className="w-28 shrink-0">
+                          <span className="text-[9px] text-zinc-400">
+                            Tolerance (
+                            {Math.round(
+                              props.selectedOverlay.bgRemoval.similarity * 100
+                            )}
+                            %)
+                          </span>
+                          <input
+                            type="range"
+                            min={0.05}
+                            max={0.6}
+                            step={0.01}
+                            value={props.selectedOverlay.bgRemoval.similarity}
+                            onChange={(e) =>
+                              props.onUpdateOverlayBgRemoval(
+                                props.selectedOverlay!.id,
+                                {similarity: Number(e.target.value)}
+                              )
+                            }
+                            className="w-full accent-emerald-500"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

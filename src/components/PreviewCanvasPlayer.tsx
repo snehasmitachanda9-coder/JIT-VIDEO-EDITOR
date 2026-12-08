@@ -233,6 +233,7 @@ export function PreviewCanvasPlayer({
         connected: boolean;
         gainNode: GainNode | null;
         clipVolume: number;
+        isVoiceover: boolean;
       }
     >
   >(new Map());
@@ -536,7 +537,9 @@ export function PreviewCanvasPlayer({
           const gainNode = graph.ctx.createGain();
           gainNode.gain.value = entry.clipVolume;
           src.connect(gainNode);
-          gainNode.connect(graph.musicInputGain);
+          gainNode.connect(
+            entry.isVoiceover ? graph.voiceoverInputGain : graph.musicInputGain
+          );
           entry.connected = true;
           entry.gainNode = gainNode;
           entry.el.muted = false;
@@ -552,6 +555,8 @@ export function PreviewCanvasPlayer({
       videoMuted: audioSettings.videoMuted,
       musicVolume: audioSettings.musicVolume,
       musicMuted: audioSettings.musicMuted,
+      voiceoverVolume: audioSettings.voiceoverVolume,
+      voiceoverMuted: audioSettings.voiceoverMuted,
     });
     graph.updateEffects(audioSettings.effects);
     return graph;
@@ -560,6 +565,8 @@ export function PreviewCanvasPlayer({
     audioSettings.videoMuted,
     audioSettings.musicVolume,
     audioSettings.musicMuted,
+    audioSettings.voiceoverVolume,
+    audioSettings.voiceoverMuted,
     audioSettings.effects,
   ]);
 
@@ -592,6 +599,7 @@ export function PreviewCanvasPlayer({
 
     for (const clip of audioClips) {
       const clipVol = Math.max(0, Math.min(1.5, clip.volume ?? 1));
+      const isVo = Boolean(clip.isVoiceover);
       const existing = pool.get(clip.id);
       if (!existing) {
         const el = document.createElement('audio');
@@ -604,9 +612,11 @@ export function PreviewCanvasPlayer({
           connected: false,
           gainNode: null,
           clipVolume: clipVol,
+          isVoiceover: isVo,
         });
       } else {
         existing.clipVolume = clipVol;
+        existing.isVoiceover = isVo;
         if (existing.url !== clip.url) {
           existing.url = clip.url;
           existing.el.src = clip.url;
@@ -628,6 +638,11 @@ export function PreviewCanvasPlayer({
           audioGraphRef.current.ctx.currentTime,
           0.015
         );
+      } else if (entry.isVoiceover) {
+        entry.el.muted = audioSettings.voiceoverMuted;
+        entry.el.volume = audioSettings.voiceoverMuted
+          ? 0
+          : Math.min(1, audioSettings.voiceoverVolume * clipVol);
       } else {
         entry.el.muted = audioSettings.musicMuted;
         entry.el.volume = audioSettings.musicMuted
@@ -639,6 +654,8 @@ export function PreviewCanvasPlayer({
     audioClips,
     audioSettings.musicMuted,
     audioSettings.musicVolume,
+    audioSettings.voiceoverMuted,
+    audioSettings.voiceoverVolume,
     ensureAudioGraph,
   ]);
 
@@ -724,6 +741,20 @@ export function PreviewCanvasPlayer({
     );
     const activeReversed = Boolean(activeState.primary?.clip.reversed);
 
+    const tNow = playTimeRef.current;
+    const isVoiceoverActiveNow =
+      !audioSettings.voiceoverMuted &&
+      audioClips.some(
+        (c) =>
+          c.isVoiceover &&
+          tNow >= c.startTime &&
+          tNow < c.startTime + getAudioClipDuration(c)
+      );
+    const duckMusic =
+      audioSettings.autoDuckingEnabled && isVoiceoverActiveNow ? 0.25 : 1;
+    const duckVideo =
+      audioSettings.autoDuckingEnabled && isVoiceoverActiveNow ? 0.45 : 1;
+
     if (videoA) {
       if (Math.abs(videoA.playbackRate - effectiveRate) > 0.02) {
         videoA.playbackRate = effectiveRate;
@@ -733,7 +764,7 @@ export function PreviewCanvasPlayer({
         videoA.volume =
           audioSettings.videoMuted || activeReversed
             ? 0
-            : audioSettings.videoVolume;
+            : audioSettings.videoVolume * duckVideo;
       }
     }
     if (videoB) {
@@ -744,10 +775,12 @@ export function PreviewCanvasPlayer({
     }
     if (audioGraphRef.current) {
       audioGraphRef.current.updateVolumes({
-        videoVolume: activeReversed ? 0 : audioSettings.videoVolume,
+        videoVolume: activeReversed ? 0 : audioSettings.videoVolume * duckVideo,
         videoMuted: audioSettings.videoMuted || activeReversed,
-        musicVolume: audioSettings.musicVolume,
+        musicVolume: audioSettings.musicVolume * duckMusic,
         musicMuted: audioSettings.musicMuted,
+        voiceoverVolume: audioSettings.voiceoverVolume,
+        voiceoverMuted: audioSettings.voiceoverMuted,
       });
       audioGraphRef.current.updateEffects(audioSettings.effects);
     }
@@ -756,8 +789,12 @@ export function PreviewCanvasPlayer({
     audioSettings.videoVolume,
     audioSettings.musicMuted,
     audioSettings.musicVolume,
+    audioSettings.voiceoverMuted,
+    audioSettings.voiceoverVolume,
+    audioSettings.autoDuckingEnabled,
     audioSettings.playbackSpeed,
     audioSettings.effects,
+    audioClips,
     effectItems,
     activeState.primary?.clip.reversed,
   ]);
@@ -1400,6 +1437,39 @@ export function PreviewCanvasPlayer({
     (timelineTime: number, playing: boolean) => {
       const pool = audioPoolRef.current;
 
+      const isVoiceoverActiveNow =
+        playing &&
+        !audioSettings.voiceoverMuted &&
+        audioClips.some(
+          (c) =>
+            c.isVoiceover &&
+            timelineTime >= c.startTime &&
+            timelineTime < c.startTime + getAudioClipDuration(c)
+        );
+      const duckMusic =
+        audioSettings.autoDuckingEnabled && isVoiceoverActiveNow ? 0.25 : 1;
+      const duckVideo =
+        audioSettings.autoDuckingEnabled && isVoiceoverActiveNow ? 0.45 : 1;
+
+      const activeReversed = Boolean(activeState.primary?.clip.reversed);
+      if (audioGraphRef.current) {
+        audioGraphRef.current.updateVolumes({
+          videoVolume: activeReversed
+            ? 0
+            : audioSettings.videoVolume * duckVideo,
+          videoMuted: audioSettings.videoMuted || activeReversed,
+          musicVolume: audioSettings.musicVolume * duckMusic,
+          musicMuted: audioSettings.musicMuted,
+          voiceoverVolume: audioSettings.voiceoverVolume,
+          voiceoverMuted: audioSettings.voiceoverMuted,
+        });
+      } else if (videoRefA.current && !videoAudioConnectedRef.current) {
+        videoRefA.current.volume =
+          audioSettings.videoMuted || activeReversed
+            ? 0
+            : audioSettings.videoVolume * duckVideo;
+      }
+
       for (const ac of audioClips) {
         const entry = pool.get(ac.id);
         if (!entry) continue;
@@ -1431,11 +1501,16 @@ export function PreviewCanvasPlayer({
             audioGraphRef.current.ctx.currentTime,
             0.015
           );
+        } else if (entry.isVoiceover) {
+          audio.muted = audioSettings.voiceoverMuted;
+          audio.volume = audioSettings.voiceoverMuted
+            ? 0
+            : Math.min(1, audioSettings.voiceoverVolume * effectiveVol);
         } else {
           audio.muted = audioSettings.musicMuted;
           audio.volume = audioSettings.musicMuted
             ? 0
-            : Math.min(1, audioSettings.musicVolume * effectiveVol);
+            : Math.min(1, audioSettings.musicVolume * duckMusic * effectiveVol);
         }
 
         const targetTime = ac.trimStart + elapsed;
@@ -1466,7 +1541,17 @@ export function PreviewCanvasPlayer({
         }
       }
     },
-    [audioClips, audioSettings.musicMuted, audioSettings.musicVolume]
+    [
+      audioClips,
+      activeState.primary?.clip.reversed,
+      audioSettings.autoDuckingEnabled,
+      audioSettings.musicMuted,
+      audioSettings.musicVolume,
+      audioSettings.videoMuted,
+      audioSettings.videoVolume,
+      audioSettings.voiceoverMuted,
+      audioSettings.voiceoverVolume,
+    ]
   );
 
   useEffect(() => {

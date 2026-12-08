@@ -12,6 +12,7 @@ import {
   CloudRain,
   Image as ImageIcon,
   Layers,
+  Mic,
   Music,
   Plus,
   RotateCcw,
@@ -223,6 +224,11 @@ export function TimelinePanel({
 }: TimelinePanelProps) {
   const [pxPerSecond, setPxPerSecond] = useState(48);
   const [viewportWidth, setViewportWidth] = useState(360);
+  const [trimDragBadge, setTrimDragBadge] = useState<{
+    edge: 'left' | 'right';
+    timeSec: number;
+    clipDuration: number;
+  } | null>(null);
 
   const scrollViewportRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<DragOperation | null>(null);
@@ -351,6 +357,11 @@ export function TimelinePanel({
         Math.min(op.origTrimEnd - 0.25, op.origTrimStart + sourceDelta)
       );
       onTrimVideoClip(op.id, nextStart, op.origTrimEnd);
+      setTrimDragBadge({
+        edge: 'left',
+        timeSec: nextStart,
+        clipDuration: Math.max(0.25, (op.origTrimEnd - nextStart) / mult),
+      });
     } else if (op.kind === 'video-trim-right') {
       const isStill = op.clipKind === 'freeze' || op.clipKind === 'image';
       const mult = isStill ? 1 : playbackSpeed;
@@ -361,6 +372,11 @@ export function TimelinePanel({
         Math.max(op.origTrimStart + 0.25, op.origTrimEnd + sourceDelta)
       );
       onTrimVideoClip(op.id, op.origTrimStart, nextEnd);
+      setTrimDragBadge({
+        edge: 'right',
+        timeSec: nextEnd,
+        clipDuration: Math.max(0.25, (nextEnd - op.origTrimStart) / mult),
+      });
     } else if (op.kind === 'effect-move') {
       const dur = op.origEndTime - op.origStartTime;
       const nextStart = Math.max(0, op.origStartTime + deltaSec);
@@ -452,6 +468,7 @@ export function TimelinePanel({
   };
 
   const handleGlobalPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    setTrimDragBadge(null);
     if (!dragRef.current) return;
     dragRef.current = null;
     try {
@@ -496,6 +513,18 @@ export function TimelinePanel({
         <div className="w-2.5 h-2.5 bg-red-500 rounded-b-sm shadow-[0_0_8px_rgba(239,68,68,0.8)]" />
         <div className="w-[2px] flex-1 bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.55)]" />
       </div>
+
+      {/* Live Trim Timestamp Preview Badge while dragging yellow trim handles */}
+      {trimDragBadge && (
+        <div
+          role="status"
+          className="pointer-events-none absolute top-1 left-1/2 -translate-x-1/2 z-40 rounded-md border border-amber-300 bg-amber-400 px-2 py-0.5 text-[10px] font-mono font-bold text-zinc-950 shadow-lg whitespace-nowrap"
+        >
+          {trimDragBadge.edge === 'left' ? 'In' : 'Out'}{' '}
+          {formatTime(trimDragBadge.timeSec)} ·{' '}
+          {trimDragBadge.clipDuration.toFixed(1)}s
+        </div>
+      )}
 
       {/* Discreet Timeline Zoom Controls on top-right corner */}
       <div className="absolute top-0.5 right-1.5 z-20 flex items-center gap-0.5 rounded bg-[#12151B]/90 border border-zinc-800/80 px-1 py-0.5">
@@ -654,7 +683,7 @@ export function TimelinePanel({
                         {/* Dark scrim for crisp readability over filmstrip */}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-black/35 pointer-events-none" />
 
-                        {/* Left Trim Handle */}
+                        {/* Left Yellow Trim Handle */}
                         <div
                           onPointerDown={(e) => {
                             onSelectItem({track: 'video', id: seg.clip.id});
@@ -667,9 +696,18 @@ export function TimelinePanel({
                               clipKind: seg.clip.kind,
                             });
                           }}
-                          className="relative z-10 w-2.5 h-full shrink-0 bg-zinc-900/70 hover:bg-blue-500 cursor-ew-resize flex items-center justify-center"
+                          title="Drag to trim clip start"
+                          className={`relative z-10 h-full shrink-0 cursor-ew-resize flex items-center justify-center transition-colors ${
+                            isSelected
+                              ? 'w-3 sm:w-3.5 bg-amber-400 hover:bg-amber-300'
+                              : 'w-2.5 bg-amber-500/45 hover:bg-amber-400'
+                          }`}
                         >
-                          <div className="w-0.5 h-3 bg-white/90 rounded-full" />
+                          <div
+                            className={`w-0.5 h-3.5 rounded-full ${
+                              isSelected ? 'bg-zinc-950' : 'bg-white/90'
+                            }`}
+                          />
                         </div>
 
                         <div className="relative z-10 flex-1 min-w-0 px-1.5 flex items-end justify-between gap-1 h-full pb-0.5 pointer-events-none">
@@ -707,7 +745,7 @@ export function TimelinePanel({
                           </span>
                         </div>
 
-                        {/* Right Trim Handle */}
+                        {/* Right Yellow Trim Handle */}
                         <div
                           onPointerDown={(e) => {
                             onSelectItem({track: 'video', id: seg.clip.id});
@@ -721,9 +759,18 @@ export function TimelinePanel({
                               clipKind: seg.clip.kind,
                             });
                           }}
-                          className="relative z-10 w-2.5 h-full shrink-0 bg-zinc-900/70 hover:bg-blue-500 cursor-ew-resize flex items-center justify-center"
+                          title="Drag to trim clip end"
+                          className={`relative z-10 h-full shrink-0 cursor-ew-resize flex items-center justify-center transition-colors ${
+                            isSelected
+                              ? 'w-3 sm:w-3.5 bg-amber-400 hover:bg-amber-300'
+                              : 'w-2.5 bg-amber-500/45 hover:bg-amber-400'
+                          }`}
                         >
-                          <div className="w-0.5 h-3 bg-white/90 rounded-full" />
+                          <div
+                            className={`w-0.5 h-3.5 rounded-full ${
+                              isSelected ? 'bg-zinc-950' : 'bg-white/90'
+                            }`}
+                          />
                         </div>
 
                         {isSelected && (
@@ -796,17 +843,18 @@ export function TimelinePanel({
                   );
                 })}
 
-                {/* Trailing (+) Import Clip Button */}
+                {/* Trailing (+ Add Video) Append Clip Button */}
                 <button
                   type="button"
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={onOpenUpload}
-                  title="Import or append video / photo"
-                  aria-label="Add media clip to timeline"
+                  title="Append another video or photo to merge clips"
+                  aria-label="Add video or photo to timeline"
                   style={{left: videoTrackEndPx + 10}}
-                  className="absolute top-1.5 bottom-1.5 w-8 rounded-md border border-dashed border-zinc-600 bg-[#151921] hover:bg-blue-600/20 hover:border-blue-400 text-zinc-200 hover:text-white flex items-center justify-center transition-colors z-10"
+                  className="absolute top-1.5 bottom-1.5 px-2.5 gap-1 rounded-md border border-dashed border-blue-500/55 bg-[#151921] hover:bg-blue-600/25 hover:border-blue-400 text-blue-200 hover:text-white flex items-center justify-center text-[10px] font-semibold whitespace-nowrap transition-colors z-10"
                 >
-                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Add Video</span>
                 </button>
               </div>
 
@@ -853,9 +901,13 @@ export function TimelinePanel({
                           });
                         }}
                         className={`absolute top-0.5 bottom-0.5 rounded border overflow-hidden flex items-center cursor-grab active:cursor-grabbing ${
-                          isSelected
-                            ? 'border-emerald-300 bg-emerald-600/35 ring-1 ring-emerald-400/70'
-                            : 'border-emerald-500/45 bg-emerald-950/55 hover:border-emerald-400'
+                          ac.isVoiceover
+                            ? isSelected
+                              ? 'border-rose-300 bg-rose-600/35 ring-1 ring-rose-400/70'
+                              : 'border-rose-500/55 bg-rose-950/60 hover:border-rose-400'
+                            : isSelected
+                              ? 'border-emerald-300 bg-emerald-600/35 ring-1 ring-emerald-400/70'
+                              : 'border-emerald-500/45 bg-emerald-950/55 hover:border-emerald-400'
                         }`}
                       >
                         <div
@@ -870,7 +922,11 @@ export function TimelinePanel({
                               origTrimEnd: ac.trimEnd,
                             });
                           }}
-                          className="w-2 h-full shrink-0 bg-emerald-500/45 hover:bg-emerald-400 cursor-ew-resize z-10"
+                          className={`w-2 h-full shrink-0 cursor-ew-resize z-10 ${
+                            ac.isVoiceover
+                              ? 'bg-rose-500/50 hover:bg-rose-400'
+                              : 'bg-emerald-500/45 hover:bg-emerald-400'
+                          }`}
                         />
 
                         <div className="relative flex-1 min-w-0 h-full flex items-center px-1.5 overflow-hidden">
@@ -882,13 +938,23 @@ export function TimelinePanel({
                             {bars.map((pct, i) => (
                               <span
                                 key={i}
-                                className="flex-1 bg-emerald-300 rounded-full"
+                                className={`flex-1 rounded-full ${
+                                  ac.isVoiceover
+                                    ? 'bg-rose-300'
+                                    : 'bg-emerald-300'
+                                }`}
                                 style={{height: `${Math.max(18, pct)}%`}}
                               />
                             ))}
                           </div>
-                          <span className="relative z-10 text-[9px] font-medium text-emerald-50 truncate drop-shadow">
-                            {ac.name}
+                          <span className="relative z-10 inline-flex items-center gap-1 min-w-0 text-[9px] font-medium text-emerald-50 truncate drop-shadow">
+                            {ac.isVoiceover && (
+                              <Mic
+                                className="w-2.5 h-2.5 text-rose-200 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="truncate">{ac.name}</span>
                           </span>
                         </div>
 

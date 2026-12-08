@@ -1,7 +1,9 @@
-export type AspectRatioPreset = '16:9' | '9:16' | '1:1';
-export type VideoFitMode = 'contain' | 'cover';
+export type AspectRatioPreset = '16:9' | '9:16' | '1:1' | '4:5';
+export type VideoFitMode = 'contain' | 'cover' | 'blur-bg';
 export type FilterPreset =
   | 'none'
+  | 'vibrant'
+  | 'hdr'
   | 'bw'
   | 'vintage'
   | 'warm'
@@ -105,6 +107,8 @@ export type TimelineEffectType =
   | 'vintage'
   | 'bw'
   | 'warm'
+  | 'vibrant'
+  | 'hdr'
   | StudioVfxType
   | CinemaVfxType
   | Effect34Type;
@@ -372,6 +376,7 @@ export interface OverlayLayerItem {
   aspectRatio: number; // Natural width / height
   rotation?: number; // Degrees (-180..180)
   opacity: number; // 0..1
+  borderRadius?: number; // 0..50 (%)
   animation?: OverlayAnimationPreset;
   anchorPreset?: FaceAnchorPreset;
   followMotion?: boolean;
@@ -391,6 +396,7 @@ export interface TimelineAudioClip {
   fadeIn?: number; // 0..5 seconds
   fadeOut?: number; // 0..5 seconds
   isSfx?: boolean;
+  isVoiceover?: boolean;
 }
 
 export interface TextOverlayItem {
@@ -471,6 +477,9 @@ export interface AudioSettings {
   videoMuted: boolean;
   musicVolume: number; // 0..1
   musicMuted: boolean;
+  voiceoverVolume: number; // 0..1.5
+  voiceoverMuted: boolean;
+  autoDuckingEnabled: boolean;
   playbackSpeed: number; // 0.25..4.0
   effects: AudioEffectsConfig;
 }

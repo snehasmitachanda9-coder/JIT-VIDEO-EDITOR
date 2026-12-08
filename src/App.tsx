@@ -41,6 +41,7 @@ import {
   type VideoFitMode,
 } from './types/editor';
 import {clearMaskCache} from './utils/backgroundRemover';
+import {extractAudioWavFromVideoUrl} from './utils/audioTools';
 import {analyzeAudioClipBeats} from './utils/beatAnalyzer';
 import {
   clearRendererScratchPools,
@@ -143,6 +144,7 @@ function makeId(prefix: string): string {
 type PendingInsertTarget =
   | {mode: 'end'}
   | {mode: 'library'}
+  | {mode: 'pip'}
   | {mode: 'at-index'; index: number}
   | {mode: 'playhead'; time: number};
 
@@ -163,6 +165,9 @@ const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   videoMuted: false,
   musicVolume: 0.7,
   musicMuted: false,
+  voiceoverVolume: 1,
+  voiceoverMuted: false,
+  autoDuckingEnabled: true,
   playbackSpeed: 1,
   effects: {...DEFAULT_AUDIO_EFFECTS},
 };
@@ -235,6 +240,8 @@ function isStructuralHistoryChange(
   if (
     a.audioSettings.videoMuted !== b.audioSettings.videoMuted ||
     a.audioSettings.musicMuted !== b.audioSettings.musicMuted ||
+    a.audioSettings.voiceoverMuted !== b.audioSettings.voiceoverMuted ||
+    a.audioSettings.autoDuckingEnabled !== b.audioSettings.autoDuckingEnabled ||
     a.audioSettings.playbackSpeed !== b.audioSettings.playbackSpeed
   ) {
     return true;
@@ -282,10 +289,12 @@ export default function App() {
   const [currentTime, setCurrentTime] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
 
-  // Audio Beat Sync Analysis
+  // Audio Beat Sync & Voiceover / Extraction State
   const [beatSync, setBeatSync] = useState<BeatSyncAnalysis | null>(null);
   const [beatAnalyzing, setBeatAnalyzing] = useState(false);
   const [beatError, setBeatError] = useState<string | null>(null);
+  const [isExtractingAudio, setIsExtractingAudio] = useState(false);
+  const [audioToolError, setAudioToolError] = useState<string | null>(null);
 
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -624,7 +633,18 @@ export default function App() {
         setFilters(saved.filters ?? DEFAULT_FILTERS);
         setMotionTransform(saved.motionTransform ?? DEFAULT_MOTION_TRANSFORM);
         setMainBgRemoval(saved.mainBgRemoval ?? {...DEFAULT_BG_REMOVAL});
-        setAudioSettings(saved.audioSettings ?? DEFAULT_AUDIO_SETTINGS);
+        setAudioSettings(
+          saved.audioSettings
+            ? {
+                ...DEFAULT_AUDIO_SETTINGS,
+                ...saved.audioSettings,
+                effects: {
+                  ...DEFAULT_AUDIO_EFFECTS,
+                  ...(saved.audioSettings.effects ?? {}),
+                },
+              }
+            : DEFAULT_AUDIO_SETTINGS
+        );
         setBeatSync(saved.beatSync ?? null);
         setCurrentTime(saved.currentTime ?? 0);
         setSaveStatus('saved');
@@ -750,6 +770,8 @@ export default function App() {
     setAudioSettings(DEFAULT_AUDIO_SETTINGS);
     setBeatSync(null);
     setBeatError(null);
+    setAudioToolError(null);
+    setIsExtractingAudio(false);
     setUploadError(null);
     if (exportDownloadUrl) {
       setExportDownloadUrl(null);
@@ -1122,7 +1144,13 @@ export default function App() {
 
   const insertClipsIntoTimeline = useCallback(
     (newClips: TimelineVideoClip[], target: PendingInsertTarget) => {
-      if (newClips.length === 0 || target.mode === 'library') return;
+      if (
+        newClips.length === 0 ||
+        target.mode === 'library' ||
+        target.mode === 'pip'
+      ) {
+        return;
+      }
 
       const copy = [...videoClips];
 
@@ -1237,6 +1265,40 @@ export default function App() {
     [videoClips, audioSettings.playbackSpeed, effectItems]
   );
 
+  const handleAddOverlayToTimeline = useCallback(
+    (asset: MediaAsset) => {
+      const start = Math.max(0, Number(currentTime.toFixed(2)));
+      const dur = asset.kind === 'video' ? Math.max(1, asset.duration) : 4;
+      const naturalAspect =
+        asset.width > 0 && asset.height > 0 ? asset.width / asset.height : 1;
+
+      const newLayer: OverlayLayerItem = {
+        id: makeId('overlay'),
+        assetId: asset.id,
+        kind: asset.kind,
+        name: asset.name,
+        url: asset.url,
+        thumbnailUrl: asset.thumbnailUrl,
+        sourceDuration: asset.kind === 'video' ? asset.duration : 0,
+        sourceTrimStart: 0,
+        startTime: start,
+        endTime: start + dur,
+        x: 0.72,
+        y: 0.7,
+        width: 0.34,
+        aspectRatio: naturalAspect,
+        opacity: 1,
+        borderRadius: 0,
+        bgRemoval: {...DEFAULT_BG_REMOVAL, replacementType: 'transparent'},
+      };
+
+      setOverlayLayers((prev) => [...prev, newLayer]);
+      setSelectedItem({track: 'overlay', id: newLayer.id});
+      setBgTargetKey(newLayer.id);
+    },
+    [currentTime]
+  );
+
   const triggerMediaPicker = useCallback((target: PendingInsertTarget) => {
     pendingInsertTargetRef.current = target;
     setIsPlaying(false);
@@ -1308,12 +1370,21 @@ export default function App() {
 
       setMediaAssets((prev) => [...prev, ...newAssets]);
 
-      if (target.mode !== 'library') {
+      if (target.mode === 'pip') {
+        newAssets.forEach((asset) => {
+          handleAddOverlayToTimeline(asset);
+        });
+        setActiveBottomTool('pip');
+      } else if (target.mode !== 'library') {
         const createdClips = newAssets.map(buildMainTrackClipFromAsset);
         insertClipsIntoTimeline(createdClips, target);
       }
     },
-    [buildMainTrackClipFromAsset, insertClipsIntoTimeline]
+    [
+      buildMainTrackClipFromAsset,
+      handleAddOverlayToTimeline,
+      insertClipsIntoTimeline,
+    ]
   );
 
   const handleFileInputChange = useCallback(
@@ -1332,39 +1403,6 @@ export default function App() {
       insertClipsIntoTimeline([newClip], {mode: 'end'});
     },
     [buildMainTrackClipFromAsset, insertClipsIntoTimeline]
-  );
-
-  const handleAddOverlayToTimeline = useCallback(
-    (asset: MediaAsset) => {
-      const start = Math.max(0, Number(currentTime.toFixed(2)));
-      const dur = asset.kind === 'video' ? Math.max(1, asset.duration) : 4;
-      const naturalAspect =
-        asset.width > 0 && asset.height > 0 ? asset.width / asset.height : 1;
-
-      const newLayer: OverlayLayerItem = {
-        id: makeId('overlay'),
-        assetId: asset.id,
-        kind: asset.kind,
-        name: asset.name,
-        url: asset.url,
-        thumbnailUrl: asset.thumbnailUrl,
-        sourceDuration: asset.kind === 'video' ? asset.duration : 0,
-        sourceTrimStart: 0,
-        startTime: start,
-        endTime: start + dur,
-        x: 0.72,
-        y: 0.7,
-        width: 0.34,
-        aspectRatio: naturalAspect,
-        opacity: 1,
-        bgRemoval: {...DEFAULT_BG_REMOVAL, replacementType: 'transparent'},
-      };
-
-      setOverlayLayers((prev) => [...prev, newLayer]);
-      setSelectedItem({track: 'overlay', id: newLayer.id});
-      setBgTargetKey(newLayer.id);
-    },
-    [currentTime]
   );
 
   const handleRemoveAsset = useCallback(
@@ -1943,6 +1981,148 @@ export default function App() {
     },
     [currentTime]
   );
+
+  // Voiceover Recording Insertion & Video Audio Extraction
+  const handleAddRecordedVoiceover = useCallback(
+    (blob: Blob, startTime: number, durationSec: number) => {
+      const objectUrl = URL.createObjectURL(blob);
+      urlsRef.current.add(objectUrl);
+      const safeDuration = Math.max(0.25, durationSec);
+      const label = `Voiceover ${new Date().toLocaleTimeString([], {
+        minute: '2-digit',
+        second: '2-digit',
+      })}`;
+      const assetId = makeId('vo-asset');
+      const clipId = makeId('vo');
+
+      const asset: AudioAsset = {
+        id: assetId,
+        name: label,
+        url: objectUrl,
+        size: blob.size,
+        duration: safeDuration,
+      };
+      const clip: TimelineAudioClip = {
+        id: clipId,
+        assetId,
+        name: label,
+        url: objectUrl,
+        sourceDuration: safeDuration,
+        startTime: Math.max(0, Number(startTime.toFixed(2))),
+        trimStart: 0,
+        trimEnd: safeDuration,
+        volume: 1.2,
+        isVoiceover: true,
+      };
+
+      setAudioAssets((prev) => [...prev, asset]);
+      setAudioClips((prev) => [...prev, clip]);
+      setSelectedItem({track: 'audio', id: clipId});
+      setAudioToolError(null);
+
+      void extractAudioDuration(objectUrl).then((measured) => {
+        if (Number.isFinite(measured) && measured > 0.25) {
+          setAudioAssets((prev) =>
+            prev.map((a) => (a.id === assetId ? {...a, duration: measured} : a))
+          );
+          setAudioClips((prev) =>
+            prev.map((c) =>
+              c.id === clipId
+                ? {...c, sourceDuration: measured, trimEnd: measured}
+                : c
+            )
+          );
+        }
+      });
+    },
+    []
+  );
+
+  const handleExtractVideoAudio = useCallback(
+    async (clipId?: string) => {
+      const activeSeg = resolveVideoStateAtTime(
+        videoSegments,
+        currentTime
+      ).primary;
+      const target =
+        (clipId ? videoClips.find((c) => c.id === clipId) : null) ??
+        (selectedVideoClipId
+          ? videoClips.find((c) => c.id === selectedVideoClipId)
+          : null) ??
+        activeSeg?.clip ??
+        videoClips.find((c) => c.kind === 'video') ??
+        null;
+
+      if (!target || target.kind !== 'video') {
+        setAudioToolError('Select a video clip on the timeline to extract audio.');
+        return;
+      }
+
+      setIsExtractingAudio(true);
+      setAudioToolError(null);
+      try {
+        const {blob, duration} = await extractAudioWavFromVideoUrl(
+          target.url,
+          target.trimStart,
+          target.trimEnd
+        );
+        const objectUrl = URL.createObjectURL(blob);
+        urlsRef.current.add(objectUrl);
+
+        const seg = videoSegments.find((s) => s.clip.id === target.id);
+        const startTime = Math.max(
+          0,
+          Number((seg ? seg.timelineStart : currentTime).toFixed(2))
+        );
+        const cleanName = target.name.replace(/\.[^.]+$/, '') || 'Clip';
+        const label = `Audio · ${cleanName}`;
+        const assetId = makeId('extracted-audio');
+        const newClipId = makeId('aclip');
+
+        const asset: AudioAsset = {
+          id: assetId,
+          name: label,
+          url: objectUrl,
+          size: blob.size,
+          duration,
+        };
+        const clip: TimelineAudioClip = {
+          id: newClipId,
+          assetId,
+          name: label,
+          url: objectUrl,
+          sourceDuration: duration,
+          startTime,
+          trimStart: 0,
+          trimEnd: duration,
+          volume: 1,
+        };
+
+        setAudioAssets((prev) => [...prev, asset]);
+        setAudioClips((prev) => [...prev, clip]);
+        setSelectedItem({track: 'audio', id: newClipId});
+      } catch (err) {
+        setAudioToolError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to extract audio from this video clip.'
+        );
+      } finally {
+        setIsExtractingAudio(false);
+      }
+    },
+    [videoClips, selectedVideoClipId, videoSegments, currentTime]
+  );
+
+  const handleStartVoiceoverPlayback = useCallback((atTime: number) => {
+    setCurrentTime(Math.max(0, atTime));
+    ensureAudioReadyRef.current?.();
+    setIsPlaying(true);
+  }, []);
+
+  const handleStopVoiceoverPlayback = useCallback(() => {
+    setIsPlaying(false);
+  }, []);
 
   // Text Overlays
   const handleAddTextOverlay = useCallback(() => {
@@ -2887,6 +3067,15 @@ export default function App() {
               onUpdateAudioSettings={(patch) =>
                 setAudioSettings((prev) => ({...prev, ...patch}))
               }
+              onTriggerPipUpload={() => triggerMediaPicker({mode: 'pip'})}
+              onAddRecordedVoiceover={handleAddRecordedVoiceover}
+              onExtractVideoAudio={(clipId) => {
+                void handleExtractVideoAudio(clipId);
+              }}
+              isExtractingAudio={isExtractingAudio}
+              audioToolError={audioToolError}
+              onStartVoiceoverPlayback={handleStartVoiceoverPlayback}
+              onStopVoiceoverPlayback={handleStopVoiceoverPlayback}
               clipNames={clipNames}
               aspectRatio={aspectRatio}
               onCaptureFrameDataUrl={handleCaptureFrameDataUrl}

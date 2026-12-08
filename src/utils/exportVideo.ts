@@ -223,6 +223,8 @@ export async function exportEditedVideo(
     videoMuted: audioSettings.videoMuted,
     musicVolume: audioSettings.musicVolume,
     musicMuted: audioSettings.musicMuted,
+    voiceoverVolume: audioSettings.voiceoverVolume,
+    voiceoverMuted: audioSettings.voiceoverMuted,
   });
   audioFx.updateEffects(audioSettings.effects);
 
@@ -275,7 +277,9 @@ export async function exportEditedVideo(
     const clipGain = audioCtx.createGain();
     clipGain.gain.value = Math.max(0, Math.min(1.5, ac.volume ?? 1));
     srcNode.connect(clipGain);
-    clipGain.connect(audioFx.musicInputGain);
+    clipGain.connect(
+      ac.isVoiceover ? audioFx.voiceoverInputGain : audioFx.musicInputGain
+    );
     audioClipElements.set(ac.id, {el, gainNode: clipGain});
   }
 
@@ -554,7 +558,8 @@ export async function exportEditedVideo(
         }
       }
 
-      // Sync all active audio & SFX clips simultaneously with Fade In / Fade Out envelopes
+      // Sync all active audio, SFX & voiceover clips with Fade In/Out + Auto-Ducking
+      let voiceoverActiveNow = false;
       for (const ac of audioClips) {
         const entry = audioClipElements.get(ac.id);
         if (!entry) continue;
@@ -564,6 +569,9 @@ export async function exportEditedVideo(
           currentTimelineTime >= ac.startTime &&
           currentTimelineTime < ac.startTime + dur;
         if (active) {
+          if (ac.isVoiceover && !audioSettings.voiceoverMuted) {
+            voiceoverActiveNow = true;
+          }
           const elapsed = Math.max(0, currentTimelineTime - ac.startTime);
           const remaining = Math.max(0, dur - elapsed);
           const fadeIn = Math.max(0, Math.min(5, ac.fadeIn ?? 0));
@@ -593,6 +601,19 @@ export async function exportEditedVideo(
           el.pause();
         }
       }
+
+      const duckMusicMult =
+        audioSettings.autoDuckingEnabled && voiceoverActiveNow ? 0.25 : 1;
+      const duckVideoMult =
+        audioSettings.autoDuckingEnabled && voiceoverActiveNow ? 0.45 : 1;
+      audioFx.updateVolumes({
+        videoVolume: audioSettings.videoVolume * duckVideoMult,
+        videoMuted: audioSettings.videoMuted,
+        musicVolume: audioSettings.musicVolume * duckMusicMult,
+        musicMuted: audioSettings.musicMuted,
+        voiceoverVolume: audioSettings.voiceoverVolume,
+        voiceoverMuted: audioSettings.voiceoverMuted,
+      });
 
       let mainMask: HTMLCanvasElement | null | undefined = undefined;
       if (primarySource && mainBgRemoval.mode === 'ai-person') {
