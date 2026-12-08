@@ -51,11 +51,26 @@ export const OVERLAY_ANIMATION_OPTIONS: Array<{
   label: string;
 }> = [
   {id: 'none', label: 'None'},
-  {id: 'pop', label: 'Pop'},
-  {id: 'fade', label: 'Fade'},
+  {id: 'pop', label: 'Pop In'},
+  {id: 'fade', label: 'Fade In/Out'},
   {id: 'typewriter', label: 'Typewriter'},
   {id: 'slide-up', label: 'Slide Up'},
+  {id: 'slide-down', label: 'Slide Down'},
+  {id: 'slide-left', label: 'Slide Left'},
+  {id: 'slide-right', label: 'Slide Right'},
+  {id: 'zoom-in', label: 'Zoom In'},
+  {id: 'zoom-out', label: 'Zoom Out'},
   {id: 'bounce', label: 'Bounce'},
+  {id: 'elastic-drop', label: 'Elastic Drop'},
+  {id: 'rotate-spin', label: 'Rotate Spin'},
+  {id: 'flip-3d', label: 'Flip 3D'},
+  {id: 'wipe-reveal', label: 'Wipe Reveal'},
+  {id: 'pulse-beat', label: 'Pulse Beat'},
+  {id: 'float-wave', label: 'Float / Wave'},
+  {id: 'shake-vibrate', label: 'Shake / Vibrate'},
+  {id: 'neon-glow', label: 'Neon Glow Pulse'},
+  {id: 'glitch-flicker', label: 'Glitch Flicker'},
+  {id: 'karaoke-highlight', label: 'Karaoke Highlight'},
   {id: '3d-extrude', label: '3D Shadow'},
 ];
 

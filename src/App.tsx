@@ -42,7 +42,15 @@ import {
 } from './types/editor';
 import {clearMaskCache} from './utils/backgroundRemover';
 import {analyzeAudioClipBeats} from './utils/beatAnalyzer';
-import {FILTER_PRESET_VALUES} from './utils/canvasRenderer';
+import {
+  clearRendererScratchPools,
+  FILTER_PRESET_VALUES,
+  pruneRendererScratchPools,
+} from './utils/canvasRenderer';
+import {
+  clearFx34ScratchPools,
+  pruneFx34ScratchPool,
+} from './utils/fx34Renderer';
 import {
   getEffectCatalogEntry,
   JIT_LOGO_URL,
@@ -716,8 +724,9 @@ export default function App() {
     historyRef.current = {past: [], future: []};
     syncHistoryFlags();
 
-    clearMaskCache('main');
-    overlayLayers.forEach((layer) => clearMaskCache(`overlay-${layer.id}`));
+    clearMaskCache();
+    clearRendererScratchPools();
+    clearFx34ScratchPools();
 
     urlsRef.current.forEach((url) => URL.revokeObjectURL(url));
     urlsRef.current.clear();
@@ -777,10 +786,21 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    pruneFx34ScratchPool(new Set(effectItems.map((ef) => ef.id)));
+  }, [effectItems]);
+
+  useEffect(() => {
+    pruneRendererScratchPools(new Set(overlayLayers.map((ov) => ov.id)));
+  }, [overlayLayers]);
+
+  useEffect(() => {
     const activeUrls = urlsRef.current;
     return () => {
       activeUrls.forEach((url) => URL.revokeObjectURL(url));
       activeUrls.clear();
+      clearMaskCache();
+      clearRendererScratchPools();
+      clearFx34ScratchPools();
     };
   }, []);
 

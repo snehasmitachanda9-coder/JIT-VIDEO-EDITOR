@@ -55,7 +55,7 @@ export function EffectPreviewCard({
     const startMs = performance.now();
 
     const tick = (now: number) => {
-      if (now - lastDraw >= 40) {
+      if (!document.hidden && now - lastDraw >= 66) {
         lastDraw = now;
         const tSec = 0.25 + ((now - startMs) / 1000) % 3.0;
         drawFx34PreviewScene(ctx, w, h, effect.type, tSec);

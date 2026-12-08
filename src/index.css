@@ -34,6 +34,31 @@
   display: none;
 }
 
+.font-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #3b82f6 #18181b;
+}
+
+.font-scrollbar::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+
+.font-scrollbar::-webkit-scrollbar-track {
+  background: #141820;
+  border-radius: 9999px;
+}
+
+.font-scrollbar::-webkit-scrollbar-thumb {
+  background: #3b82f6;
+  border-radius: 9999px;
+  border: 1px solid #141820;
+}
+
+.font-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #60a5fa;
+}
+
 /* Custom sleek range input for video seek bar */
 input[type="range"].seek-slider {
   -webkit-appearance: none;

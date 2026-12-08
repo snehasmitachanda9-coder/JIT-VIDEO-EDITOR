@@ -12,12 +12,14 @@ import type {
   VideoFitMode,
 } from '../types/editor';
 import {AudioEffectsGraph} from './audioEffects';
-import {segmentFrameForExport} from './backgroundRemover';
+import {clearMaskCache, segmentFrameForExport} from './backgroundRemover';
 import {
   ASPECT_RATIO_DIMENSIONS,
+  clearRendererScratchPools,
   renderEditorFrame,
   type MediaSourceElement,
 } from './canvasRenderer';
+import {clearFx34ScratchPools} from './fx34Renderer';
 import {preloadStickerImage} from './stickerRenderer';
 import {
   computeTotalTimelineDuration,
@@ -106,24 +108,30 @@ function waitForImage(url: string): Promise<HTMLImageElement> {
 
 function waitForMediaReady(media: HTMLMediaElement): Promise<void> {
   return new Promise((resolve) => {
-    if (media.readyState >= 2) {
+    if (media.readyState >= 2 || media.error) {
       resolve();
       return;
     }
     const finish = () => {
       media.removeEventListener('canplay', finish);
       media.removeEventListener('loadeddata', finish);
+      media.removeEventListener('error', finish);
       window.clearTimeout(timer);
       resolve();
     };
     const timer = window.setTimeout(finish, 4000);
     media.addEventListener('canplay', finish, {once: true});
     media.addEventListener('loadeddata', finish, {once: true});
+    media.addEventListener('error', finish, {once: true});
   });
 }
 
 function seekMedia(media: HTMLMediaElement, targetTime: number): Promise<void> {
   return new Promise((resolve) => {
+    if (media.error) {
+      resolve();
+      return;
+    }
     const safeTarget = Math.max(0, targetTime);
     if (Math.abs(media.currentTime - safeTarget) < 0.03 && media.readyState >= 2) {
       resolve();
@@ -135,12 +143,14 @@ function seekMedia(media: HTMLMediaElement, targetTime: number): Promise<void> {
       if (done) return;
       done = true;
       media.removeEventListener('seeked', finish);
+      media.removeEventListener('error', finish);
       window.clearTimeout(timer);
       resolve();
     };
 
     const timer = window.setTimeout(finish, 1200);
     media.addEventListener('seeked', finish, {once: true});
+    media.addEventListener('error', finish, {once: true});
     try {
       media.currentTime = safeTarget;
     } catch {
@@ -371,6 +381,11 @@ export async function exportEditedVideo(
     }
     combinedStream.getTracks().forEach((t) => t.stop());
     void audioCtx.close().catch(() => {});
+    clearRendererScratchPools();
+    clearFx34ScratchPools();
+    clearMaskCache();
+    canvas.width = 0;
+    canvas.height = 0;
   };
 
   try {
@@ -432,9 +447,14 @@ export async function exportEditedVideo(
           );
           const mustFrameStep = hasAiSegmentation || Boolean(seg.clip.reversed);
 
-          if (activeMainClipUrl !== seg.clip.url) {
+          if (
+            activeMainClipUrl !== seg.clip.url ||
+            mainVideoEl.error !== null ||
+            mainVideoEl.networkState === HTMLMediaElement.NETWORK_NO_SOURCE
+          ) {
             activeMainClipUrl = seg.clip.url;
             mainVideoEl.src = seg.clip.url;
+            mainVideoEl.load();
             await waitForMediaReady(mainVideoEl);
             mainVideoEl.playbackRate = Math.min(4, effectiveRate);
             await seekMedia(mainVideoEl, expectedSrcTime);
@@ -625,36 +645,40 @@ export async function exportEditedVideo(
           }
         : motionTransform;
 
-      renderEditorFrame({
-        ctx,
-        canvasWidth: dims.width,
-        canvasHeight: dims.height,
-        primarySource,
-        primaryClipProgress,
-        outgoingSource,
-        outgoingClipProgress,
-        transition: videoState.transition,
-        transitionProgress: videoState.transitionProgress,
-        fitMode,
-        filters,
-        primaryClipFilters,
-        outgoingClipFilters,
-        motionTransform,
-        primaryClipMotion,
-        outgoingClipMotion,
-        mainBgRemoval,
-        mainBgReplacementEl: bgReplacementEl,
-        precomputedMainMask: mainMask,
-        effectItems,
-        beatTimes,
-        overlayLayers,
-        overlayElementsMap,
-        precomputedOverlayMasks: overlayMasks,
-        textOverlays,
-        currentTime: currentTimelineTime,
-        showSelectionBox: false,
-        isExport: true,
-      });
+      try {
+        renderEditorFrame({
+          ctx,
+          canvasWidth: dims.width,
+          canvasHeight: dims.height,
+          primarySource,
+          primaryClipProgress,
+          outgoingSource,
+          outgoingClipProgress,
+          transition: videoState.transition,
+          transitionProgress: videoState.transitionProgress,
+          fitMode,
+          filters,
+          primaryClipFilters,
+          outgoingClipFilters,
+          motionTransform,
+          primaryClipMotion,
+          outgoingClipMotion,
+          mainBgRemoval,
+          mainBgReplacementEl: bgReplacementEl,
+          precomputedMainMask: mainMask,
+          effectItems,
+          beatTimes,
+          overlayLayers,
+          overlayElementsMap,
+          precomputedOverlayMasks: overlayMasks,
+          textOverlays,
+          currentTime: currentTimelineTime,
+          showSelectionBox: false,
+          isExport: true,
+        });
+      } catch {
+        // Maintain last frame if a single effect frame errors cleanly
+      }
 
       const pct = Math.min(
         98,

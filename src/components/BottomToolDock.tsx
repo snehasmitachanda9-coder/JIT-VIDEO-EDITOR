@@ -3,6 +3,8 @@ import {
   ArrowLeftRight,
   Award,
   Check,
+  ChevronLeft,
+  ChevronRight,
   CloudRain,
   CloudSnow,
   Copy,
@@ -266,6 +268,8 @@ export function BottomToolDock(props: BottomToolDockProps) {
   const bgFileInputRef = useRef<HTMLInputElement | null>(null);
   const logoFileInputRef = useRef<HTMLInputElement | null>(null);
   const stickerFileInputRef = useRef<HTMLInputElement | null>(null);
+  const fontScrollRef = useRef<HTMLDivElement | null>(null);
+  const animScrollRef = useRef<HTMLDivElement | null>(null);
 
   const [trimSection, setTrimSection] = useState<'edit' | 'transition'>('edit');
   const [musicSection, setMusicSection] = useState<
@@ -1684,7 +1688,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                   </button>
                 </div>
 
-                {/* Live Multi-Style English & Bangla Font Picker */}
+                {/* Live Multi-Style English & Bangla Font Picker with Visible Scrollbar & Arrow Buttons */}
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-[10px] text-zinc-400">
                     <span>Font Style (English &amp; বাংলা)</span>
@@ -1693,40 +1697,71 @@ export function BottomToolDock(props: BottomToolDockProps) {
                         ?.label ?? selectedText.fontFamily}
                     </span>
                   </div>
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                    {FONT_OPTIONS.map((f) => {
-                      const activeFont = selectedText.fontFamily === f.value;
-                      const previewStack = resolveTextFontStack(f.value);
-                      return (
-                        <button
-                          key={f.value}
-                          type="button"
-                          onClick={() =>
-                            props.onUpdateTextOverlay(selectedText.id, {
-                              fontFamily: f.value,
-                            })
-                          }
-                          className={`shrink-0 px-2.5 py-1.5 rounded-md border text-center transition-colors ${
-                            activeFont
-                              ? 'border-blue-500 bg-blue-600/20 text-white'
-                              : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-600'
-                          }`}
-                        >
-                          <div
-                            style={{fontFamily: previewStack}}
-                            className="text-xs font-bold leading-tight whitespace-nowrap"
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Scroll fonts left"
+                      onClick={() =>
+                        fontScrollRef.current?.scrollBy({
+                          left: -180,
+                          behavior: 'smooth',
+                        })
+                      }
+                      className="shrink-0 w-7 h-10 rounded-md border border-zinc-700/80 bg-[#0D1015] hover:bg-zinc-800 hover:border-blue-500/60 text-zinc-200 flex items-center justify-center transition-colors"
+                    >
+                      <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                    </button>
+                    <div
+                      ref={fontScrollRef}
+                      className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto font-scrollbar pb-1.5"
+                    >
+                      {FONT_OPTIONS.map((f) => {
+                        const activeFont = selectedText.fontFamily === f.value;
+                        const previewStack = resolveTextFontStack(f.value);
+                        return (
+                          <button
+                            key={f.value}
+                            type="button"
+                            onClick={() =>
+                              props.onUpdateTextOverlay(selectedText.id, {
+                                fontFamily: f.value,
+                              })
+                            }
+                            className={`shrink-0 px-2.5 py-1.5 rounded-md border text-center transition-colors ${
+                              activeFont
+                                ? 'border-blue-500 bg-blue-600/20 text-white'
+                                : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-600'
+                            }`}
                           >
-                            {f.sample}
-                          </div>
-                          <div
-                            style={{fontFamily: previewStack}}
-                            className="text-[9px] text-zinc-300 whitespace-nowrap mt-0.5"
-                          >
-                            {f.label}
-                          </div>
-                        </button>
-                      );
-                    })}
+                            <div
+                              style={{fontFamily: previewStack}}
+                              className="text-xs font-bold leading-tight whitespace-nowrap"
+                            >
+                              {f.sample}
+                            </div>
+                            <div
+                              style={{fontFamily: previewStack}}
+                              className="text-[9px] text-zinc-300 whitespace-nowrap mt-0.5"
+                            >
+                              {f.label}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Scroll fonts right"
+                      onClick={() =>
+                        fontScrollRef.current?.scrollBy({
+                          left: 180,
+                          behavior: 'smooth',
+                        })
+                      }
+                      className="shrink-0 w-7 h-10 rounded-md border border-zinc-700/80 bg-[#0D1015] hover:bg-zinc-800 hover:border-blue-500/60 text-zinc-200 flex items-center justify-center transition-colors"
+                    >
+                      <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
 
@@ -1871,7 +1906,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     </div>
                   </div>
 
-                  <div className="shrink-0 w-[92px]">
+                  <div className="shrink-0 w-[96px]">
                     <div className="flex justify-between text-[10px] text-zinc-400">
                       <span>Rotate</span>
                       <span className="font-mono text-zinc-200">
@@ -1893,26 +1928,94 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     />
                   </div>
 
-                  <div className="shrink-0 w-[96px]">
+                  <div className="shrink-0 w-[104px]">
                     <div className="flex justify-between text-[10px] text-zinc-400">
-                      <span>Animation</span>
+                      <span>Anim Speed</span>
+                      <span className="font-mono text-zinc-200">
+                        {(selectedText.animationSpeed ?? 1).toFixed(1)}x
+                      </span>
                     </div>
-                    <select
-                      aria-label="Text animation"
-                      value={selectedText.animation ?? 'none'}
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.5}
+                      step={0.1}
+                      aria-label="Text Animation Speed"
+                      value={selectedText.animationSpeed ?? 1}
                       onChange={(e) =>
                         props.onUpdateTextOverlay(selectedText.id, {
-                          animation: e.target.value as OverlayAnimationPreset,
+                          animationSpeed: Number(e.target.value),
                         })
                       }
-                      className="w-full rounded border border-zinc-700 bg-[#0B0D10] px-1.5 py-0.5 text-[10px] text-zinc-100"
+                      className="w-full accent-sky-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Expanded 20+ Smooth Text Animations Pill Strip */}
+                <div className="space-y-1 pt-0.5">
+                  <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                    <span>Animation ({OVERLAY_ANIMATION_OPTIONS.length})</span>
+                    <span className="font-mono text-zinc-300">
+                      {OVERLAY_ANIMATION_OPTIONS.find(
+                        (a) => a.id === (selectedText.animation ?? 'none')
+                      )?.label ?? 'None'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Scroll animations left"
+                      onClick={() =>
+                        animScrollRef.current?.scrollBy({
+                          left: -180,
+                          behavior: 'smooth',
+                        })
+                      }
+                      className="shrink-0 w-6 h-7 rounded border border-zinc-700/80 bg-[#0D1015] hover:bg-zinc-800 text-zinc-200 flex items-center justify-center"
                     >
-                      {OVERLAY_ANIMATION_OPTIONS.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label}
-                        </option>
-                      ))}
-                    </select>
+                      <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                    <div
+                      ref={animScrollRef}
+                      className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto font-scrollbar pb-1.5"
+                    >
+                      {OVERLAY_ANIMATION_OPTIONS.map((a) => {
+                        const isActiveAnim =
+                          (selectedText.animation ?? 'none') === a.id;
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() =>
+                              props.onUpdateTextOverlay(selectedText.id, {
+                                animation: a.id,
+                              })
+                            }
+                            className={`shrink-0 px-2.5 py-1 rounded-full text-[10px] font-semibold whitespace-nowrap border transition-colors ${
+                              isActiveAnim
+                                ? 'border-blue-400 bg-blue-600 text-white shadow-sm'
+                                : 'border-zinc-800 bg-[#0D1015] text-zinc-300 hover:border-zinc-600'
+                            }`}
+                          >
+                            {a.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Scroll animations right"
+                      onClick={() =>
+                        animScrollRef.current?.scrollBy({
+                          left: 180,
+                          behavior: 'smooth',
+                        })
+                      }
+                      className="shrink-0 w-6 h-7 rounded border border-zinc-700/80 bg-[#0D1015] hover:bg-zinc-800 text-zinc-200 flex items-center justify-center"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
               </div>

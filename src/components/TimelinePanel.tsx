@@ -171,7 +171,13 @@ type DragOperation =
       origEndTime: number;
     };
 
+const waveformCache = new Map<string, number[]>();
+
 function buildDeterministicWaveform(seedStr: string, count: number): number[] {
+  const key = `${seedStr}:${count}`;
+  const cached = waveformCache.get(key);
+  if (cached) return cached;
+
   let h = 2166136261;
   for (let i = 0; i < seedStr.length; i++) {
     h ^= seedStr.charCodeAt(i);
@@ -184,6 +190,11 @@ function buildDeterministicWaveform(seedStr: string, count: number): number[] {
     const wave = 0.3 + 0.65 * Math.abs(Math.sin(i * 0.45 + norm * 3.1));
     bars.push(Math.round(wave * 100));
   }
+  if (waveformCache.size >= 64) {
+    const firstKey = waveformCache.keys().next().value;
+    if (firstKey !== undefined) waveformCache.delete(firstKey);
+  }
+  waveformCache.set(key, bars);
   return bars;
 }
 
@@ -224,7 +235,11 @@ export function TimelinePanel({
   );
 
   const displaySeconds = Math.max(18, Math.ceil(totalDuration + 6));
-  const trackWidthPx = Math.max(360, displaySeconds * pxPerSecond);
+  const safePxPerSecond = useMemo(
+    () => Math.max(4, Math.min(pxPerSecond, 28000 / displaySeconds)),
+    [pxPerSecond, displaySeconds]
+  );
+  const trackWidthPx = Math.max(360, displaySeconds * safePxPerSecond);
   const centerPad = Math.max(80, Math.floor(viewportWidth / 2));
 
   useEffect(() => {
@@ -244,7 +259,7 @@ export function TimelinePanel({
     const vp = scrollViewportRef.current;
     if (!vp) return;
     if (dragRef.current?.kind === 'scrub') return;
-    const targetScroll = Math.max(0, currentTime * pxPerSecond);
+    const targetScroll = Math.max(0, currentTime * safePxPerSecond);
     if (Math.abs(vp.scrollLeft - targetScroll) < 0.75) return;
 
     isProgrammaticScrollRef.current = true;
@@ -256,7 +271,7 @@ export function TimelinePanel({
       isProgrammaticScrollRef.current = false;
       rafResetRef.current = null;
     });
-  }, [currentTime, pxPerSecond, viewportWidth]);
+  }, [currentTime, safePxPerSecond, viewportWidth]);
 
   useEffect(() => {
     return () => {
@@ -270,7 +285,7 @@ export function TimelinePanel({
     if (isProgrammaticScrollRef.current) return;
     const vp = scrollViewportRef.current;
     if (!vp) return;
-    const rawTime = vp.scrollLeft / pxPerSecond;
+    const rawTime = vp.scrollLeft / safePxPerSecond;
     const maxTime = totalDuration > 0 ? totalDuration : displaySeconds;
     const clamped = Math.max(0, Math.min(maxTime, rawTime));
     onSeek(clamped);
@@ -325,7 +340,7 @@ export function TimelinePanel({
       return;
     }
 
-    const deltaSec = (e.clientX - op.initialX) / pxPerSecond;
+    const deltaSec = (e.clientX - op.initialX) / safePxPerSecond;
 
     if (op.kind === 'video-trim-left') {
       const isStill = op.clipKind === 'freeze' || op.clipKind === 'image';
@@ -446,15 +461,26 @@ export function TimelinePanel({
     }
   };
 
-  const tickInterval = pxPerSecond >= 64 ? 1 : pxPerSecond >= 34 ? 2 : 5;
-  const ticks: number[] = [];
-  for (let s = 0; s <= displaySeconds; s += tickInterval) {
-    ticks.push(s);
-  }
+  const ticks = useMemo(() => {
+    const candidates = [1, 2, 5, 10, 15, 30, 60];
+    let step = safePxPerSecond >= 64 ? 1 : safePxPerSecond >= 34 ? 2 : 5;
+    for (const c of candidates) {
+      if (c >= step && displaySeconds / c <= 75) {
+        step = c;
+        break;
+      }
+      step = c;
+    }
+    const list: number[] = [];
+    for (let s = 0; s <= displaySeconds; s += step) {
+      list.push(s);
+    }
+    return list;
+  }, [displaySeconds, safePxPerSecond]);
 
   const videoTrackEndPx =
     videoSegments.length > 0
-      ? videoSegments[videoSegments.length - 1].timelineEnd * pxPerSecond
+      ? videoSegments[videoSegments.length - 1].timelineEnd * safePxPerSecond
       : 0;
 
   return (
@@ -527,7 +553,7 @@ export function TimelinePanel({
                 <div
                   key={sec}
                   className="absolute top-0 bottom-0 border-l border-zinc-700/60 pl-1 flex items-center pointer-events-none"
-                  style={{left: sec * pxPerSecond}}
+                  style={{left: sec * safePxPerSecond}}
                 >
                   <span className="text-[9px] font-mono tabular-nums text-zinc-400">
                     {formatTime(sec)}
@@ -543,7 +569,7 @@ export function TimelinePanel({
                     onSeek(bt);
                   }}
                   title={`Beat #${idx + 1} (${formatTime(bt)})`}
-                  style={{left: bt * pxPerSecond}}
+                  style={{left: bt * safePxPerSecond}}
                   className="absolute bottom-0 -translate-x-1/2 w-2.5 h-2.5 flex items-end justify-center z-10"
                 >
                   <span className="w-1.5 h-1.5 rotate-45 bg-cyan-400 shadow-[0_0_5px_rgba(34,211,238,0.8)]" />
@@ -564,7 +590,7 @@ export function TimelinePanel({
               {beatTimes.map((bt, idx) => (
                 <div
                   key={`beat-line-${idx}`}
-                  style={{left: bt * pxPerSecond}}
+                  style={{left: bt * safePxPerSecond}}
                   className="absolute top-0 bottom-0 w-px border-l border-dashed border-cyan-400/20 pointer-events-none z-0"
                 />
               ))}
@@ -580,10 +606,10 @@ export function TimelinePanel({
                 className="flex-[1.6] min-h-[38px] border-b border-zinc-800/60 relative flex items-center"
               >
                 {videoSegments.map((seg, idx) => {
-                  const leftPx = seg.timelineStart * pxPerSecond;
+                  const leftPx = seg.timelineStart * safePxPerSecond;
                   const widthPx = Math.max(
                     30,
-                    seg.effectiveDuration * pxPerSecond
+                    seg.effectiveDuration * safePxPerSecond
                   );
                   const isSelected =
                     selectedItem?.track === 'video' &&
@@ -724,7 +750,7 @@ export function TimelinePanel({
                             left:
                               (seg.timelineStart +
                                 seg.effectiveTransitionIn / 2) *
-                              pxPerSecond,
+                              safePxPerSecond,
                           }}
                           onPointerDown={(e) => e.stopPropagation()}
                           className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-20 inline-flex items-center rounded-md border border-zinc-500/90 bg-[#151922] shadow-md overflow-hidden"
@@ -802,8 +828,8 @@ export function TimelinePanel({
                 ) : (
                   audioClips.map((ac) => {
                     const dur = getAudioClipDuration(ac);
-                    const leftPx = ac.startTime * pxPerSecond;
-                    const widthPx = Math.max(26, dur * pxPerSecond);
+                    const leftPx = ac.startTime * safePxPerSecond;
+                    const widthPx = Math.max(26, dur * safePxPerSecond);
                     const isSelected =
                       selectedItem?.track === 'audio' &&
                       selectedItem.id === ac.id;
@@ -922,8 +948,8 @@ export function TimelinePanel({
                   <>
                     {overlayLayers.map((ov) => {
                       const dur = Math.max(0.25, ov.endTime - ov.startTime);
-                      const leftPx = ov.startTime * pxPerSecond;
-                      const widthPx = Math.max(24, dur * pxPerSecond);
+                      const leftPx = ov.startTime * safePxPerSecond;
+                      const widthPx = Math.max(24, dur * safePxPerSecond);
                       const isSelected =
                         selectedItem?.track === 'overlay' &&
                         selectedItem.id === ov.id;
@@ -1001,8 +1027,8 @@ export function TimelinePanel({
 
                     {textOverlays.map((txt) => {
                       const dur = Math.max(0.25, txt.endTime - txt.startTime);
-                      const leftPx = txt.startTime * pxPerSecond;
-                      const widthPx = Math.max(24, dur * pxPerSecond);
+                      const leftPx = txt.startTime * safePxPerSecond;
+                      const widthPx = Math.max(24, dur * safePxPerSecond);
                       const isSelected =
                         selectedItem?.track === 'text' &&
                         selectedItem.id === txt.id;
@@ -1098,8 +1124,8 @@ export function TimelinePanel({
                 ) : (
                   effectItems.map((ef) => {
                     const dur = Math.max(0.25, ef.endTime - ef.startTime);
-                    const leftPx = ef.startTime * pxPerSecond;
-                    const widthPx = Math.max(28, dur * pxPerSecond);
+                    const leftPx = ef.startTime * safePxPerSecond;
+                    const widthPx = Math.max(28, dur * safePxPerSecond);
                     const isSelected =
                       selectedItem?.track === 'effect' &&
                       selectedItem.id === ef.id;

@@ -1,6 +1,8 @@
 import type {Effect34Type, TimelineEffectItem} from '../types/editor';
 
 const fxScratchPool = new Map<string, HTMLCanvasElement>();
+let neonSketchOutBuffer: Uint8ClampedArray | null = null;
+const fisheyeLutCache = new Map<string, Int32Array>();
 
 function getFxScratch(key: string): HTMLCanvasElement {
   let c = fxScratchPool.get(key);
@@ -9,6 +11,37 @@ function getFxScratch(key: string): HTMLCanvasElement {
     fxScratchPool.set(key, c);
   }
   return c;
+}
+
+export function pruneFx34ScratchPool(activeEffectIds: Set<string>) {
+  for (const [key, canvas] of fxScratchPool.entries()) {
+    if (key.startsWith('fx34-ghost-trail-')) {
+      const id = key.slice('fx34-ghost-trail-'.length);
+      if (!activeEffectIds.has(id)) {
+        canvas.width = 0;
+        canvas.height = 0;
+        fxScratchPool.delete(key);
+      }
+    }
+  }
+}
+
+export function clearFx34ScratchPools() {
+  for (const canvas of fxScratchPool.values()) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  fxScratchPool.clear();
+  fisheyeLutCache.clear();
+  neonSketchOutBuffer = null;
+}
+
+function finiteNum(v: number, fallback = 0): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function safeRad(r: number, min = 0.5): number {
+  return Number.isFinite(r) ? Math.max(min, r) : min;
 }
 
 function hashSeed(str: string): number {
@@ -26,6 +59,7 @@ function seededRand(seed: number): number {
 }
 
 function clamp01(v: number): number {
+  if (!Number.isFinite(v)) return 0;
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
@@ -39,10 +73,16 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - x, 3);
 }
 
-export type SnapshotFn = (key?: string) => HTMLCanvasElement | null;
+function continuousFadeEnvelope(localTime: number, dur: number): number {
+  if (!Number.isFinite(dur) || dur < 0.45) return 1;
+  const edge = Math.min(0.16, dur * 0.2);
+  const fadeIn = localTime < edge ? clamp01(localTime / edge) : 1;
+  const remaining = Math.max(0, dur - localTime);
+  const fadeOut = remaining < edge ? clamp01(remaining / edge) : 1;
+  return Math.min(fadeIn, fadeOut);
+}
 
-// Cached radial fisheye lookup table (capped at 6 entries)
-const fisheyeLutCache = new Map<string, Int32Array>();
+export type SnapshotFn = (key?: string) => HTMLCanvasElement | null;
 
 function getFisheyeLut(w: number, h: number, k: number): Int32Array {
   const key = `${w}x${h}_${Math.round(k * 100)}`;
@@ -135,15 +175,15 @@ function drawFisheyePass(
     // Subtle spherical glass rim vignette
     const cx = canvasWidth / 2;
     const cy = canvasHeight / 2;
-    const rad = Math.hypot(cx, cy);
-    const g = ctx.createRadialGradient(cx, cy, rad * 0.56, cx, cy, rad);
+    const rad = safeRad(Math.hypot(cx, cy), 2);
+    const g = ctx.createRadialGradient(cx, cy, Math.max(0.5, rad * 0.56), cx, cy, rad);
     g.addColorStop(0, 'rgba(0,0,0,0)');
     g.addColorStop(1, `rgba(4,8,16,${(0.32 * intensity * opacity).toFixed(3)})`);
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, canvasWidth, canvasHeight);
     ctx.restore();
   } catch {
-    // ignore cross-origin fallback
+    // ignore cross-origin or canvas fallback
   }
 }
 
@@ -246,7 +286,12 @@ function drawNeonSketchPass(
   try {
     const img = ectx.getImageData(0, 0, w, h);
     const src = img.data;
-    const out = new Uint8ClampedArray(src.length);
+    if (!neonSketchOutBuffer || neonSketchOutBuffer.length !== src.length) {
+      neonSketchOutBuffer = new Uint8ClampedArray(src.length);
+    } else {
+      neonSketchOutBuffer.fill(0);
+    }
+    const out = neonSketchOutBuffer;
     const thresh = Math.max(16, 48 - intensity * 26);
     const huePhase = localTime * 0.9;
 
@@ -277,7 +322,9 @@ function drawNeonSketchPass(
       }
     }
 
-    ectx.putImageData(new ImageData(out, w, h), 0, 0);
+    const dstImg = ectx.createImageData(w, h);
+    dstImg.data.set(out);
+    ectx.putImageData(dstImg, 0, 0);
 
     gctx.clearRect(0, 0, w, h);
     gctx.save();
@@ -416,8 +463,8 @@ function drawDreamyPass(
       ((r2 * canvasHeight - localTime * (12 + r3 * 18) * scaleFactor) % canvasHeight +
         canvasHeight) %
       canvasHeight;
-    const radius = (22 + r3 * 44) * scaleFactor * (0.7 + intensity * 0.45);
-    const alpha = (0.14 + 0.14 * Math.sin(localTime * 1.4 + i)) * intensity * opacity;
+    const radius = safeRad((22 + r3 * 44) * scaleFactor * (0.7 + intensity * 0.45), 1);
+    const alpha = Math.max(0, (0.14 + 0.14 * Math.sin(localTime * 1.4 + i)) * intensity * opacity);
     const rgb = orbColors[i % orbColors.length];
     const rg = ctx.createRadialGradient(x, y, 0, x, y, radius);
     rg.addColorStop(0, `rgba(${rgb}, ${alpha.toFixed(3)})`);
@@ -585,7 +632,7 @@ export function drawDiscoFx(
     const phase = 0.35 + 0.65 * Math.abs(Math.sin(localTime * 3.8 + i * 1.7));
     const x = (rx * canvasWidth + Math.sin(localTime + i) * 20 * scaleFactor + canvasWidth) % canvasWidth;
     const y = (ry * canvasHeight + Math.cos(localTime * 1.3 + i) * 16 * scaleFactor + canvasHeight) % canvasHeight;
-    const r = (10 + (i % 4) * 7) * scaleFactor * (0.7 + beatPulse * 0.45);
+    const r = safeRad((10 + (i % 4) * 7) * scaleFactor * (0.7 + beatPulse * 0.45), 1);
     const col = palette[(beatIndex + i) % palette.length];
     const g = ctx.createRadialGradient(x, y, 0, x, y, r);
     g.addColorStop(0, `rgba(${col}, ${(0.45 * phase * intensity * opacity).toFixed(3)})`);
@@ -616,14 +663,18 @@ export function drawFx34FrameTransforms(params: {
     isExport,
     takeSnapshot,
   } = params;
+  if (canvasWidth <= 0 || canvasHeight <= 0 || !Number.isFinite(currentTime)) {
+    return;
+  }
 
   for (const ef of effectItems) {
     if (ef.category !== 'fx34') continue;
     if (currentTime < ef.startTime || currentTime > ef.endTime) continue;
     const intensity = clamp01(ef.intensity);
-    const opacity = clamp01(ef.opacity);
-    if (intensity <= 0.01 || opacity <= 0.01) continue;
+    const dur = Math.max(0.1, finiteNum(ef.endTime - ef.startTime, 0.1));
     const localTime = Math.max(0, currentTime - ef.startTime);
+    const opacity = clamp01(ef.opacity) * continuousFadeEnvelope(localTime, dur);
+    if (intensity <= 0.01 || opacity <= 0.01) continue;
 
     if (
       ef.type !== 'fisheye' &&
@@ -638,25 +689,36 @@ export function drawFx34FrameTransforms(params: {
     const snap = takeSnapshot(`fx34-snap-${ef.type}`);
     if (!snap) continue;
 
-    if (ef.type === 'fisheye') {
-      drawFisheyePass(ctx, snap, canvasWidth, canvasHeight, intensity, opacity, isExport);
-    } else if (ef.type === 'ghost') {
-      drawGhostPass(ctx, snap, canvasWidth, canvasHeight, localTime, intensity, opacity, ef.id);
-    } else if (ef.type === 'neon-sketch') {
-      drawNeonSketchPass(
-        ctx,
-        snap,
-        canvasWidth,
-        canvasHeight,
-        localTime,
-        intensity,
-        opacity,
-        isExport
-      );
-    } else if (ef.type === 'silver') {
-      drawSilverPass(ctx, snap, canvasWidth, canvasHeight, localTime, intensity, opacity, ef.id);
-    } else if (ef.type === 'dreamy') {
-      drawDreamyPass(ctx, snap, canvasWidth, canvasHeight, localTime, intensity, opacity, ef.id);
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
+      if (ef.type === 'fisheye') {
+        drawFisheyePass(ctx, snap, canvasWidth, canvasHeight, intensity, opacity, isExport);
+      } else if (ef.type === 'ghost') {
+        drawGhostPass(ctx, snap, canvasWidth, canvasHeight, localTime, intensity, opacity, ef.id);
+      } else if (ef.type === 'neon-sketch') {
+        drawNeonSketchPass(
+          ctx,
+          snap,
+          canvasWidth,
+          canvasHeight,
+          localTime,
+          intensity,
+          opacity,
+          isExport
+        );
+      } else if (ef.type === 'silver') {
+        drawSilverPass(ctx, snap, canvasWidth, canvasHeight, localTime, intensity, opacity, ef.id);
+      } else if (ef.type === 'dreamy') {
+        drawDreamyPass(ctx, snap, canvasWidth, canvasHeight, localTime, intensity, opacity, ef.id);
+      }
+    } finally {
+      ctx.restore();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
     }
   }
 }
@@ -677,19 +739,30 @@ export function drawFx34OverlayEffects(params: {
     currentTime,
     beatTimes = [],
   } = params;
-  const scaleFactor = Math.min(canvasWidth, canvasHeight) / 720;
+  if (canvasWidth <= 0 || canvasHeight <= 0 || !Number.isFinite(currentTime)) {
+    return;
+  }
+  const scaleFactor = Math.max(0.15, Math.min(canvasWidth, canvasHeight) / 720);
 
   for (const ef of effectItems) {
     if (ef.category !== 'fx34') continue;
     if (currentTime < ef.startTime || currentTime > ef.endTime) continue;
     const intensity = clamp01(ef.intensity);
-    const opacity = clamp01(ef.opacity);
+    const dur = Math.max(0.1, finiteNum(ef.endTime - ef.startTime, 0.1));
+    const localTime = Math.max(0, currentTime - ef.startTime);
+    const opacity = clamp01(ef.opacity) * continuousFadeEnvelope(localTime, dur);
     if (intensity <= 0.01 || opacity <= 0.01) continue;
 
-    const dur = Math.max(0.1, ef.endTime - ef.startTime);
-    const localTime = Math.max(0, currentTime - ef.startTime);
     const progress = clamp01(localTime / dur);
     const baseSeed = hashSeed(ef.id);
+
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
 
     // 1. Heart Beat — warm crimson rhythmic vignette pulse (zoom handled in computeTimedMotionDelta)
     if (ef.type === 'heart-beat') {
@@ -701,8 +774,8 @@ export function drawFx34OverlayEffects(params: {
       ctx.save();
       const cx = canvasWidth / 2;
       const cy = canvasHeight / 2;
-      const outer = Math.hypot(cx, cy);
-      const grad = ctx.createRadialGradient(cx, cy, outer * 0.35, cx, cy, outer);
+      const outer = safeRad(Math.hypot(cx, cy), 2);
+      const grad = ctx.createRadialGradient(cx, cy, Math.max(0.5, outer * 0.35), cx, cy, outer);
       grad.addColorStop(0, 'rgba(225, 29, 72, 0)');
       grad.addColorStop(
         1,
@@ -1672,6 +1745,14 @@ export function drawFx34OverlayEffects(params: {
 
     // Keep unused variable lint clean when effect didn't need progress
     void progress;
+    } finally {
+      ctx.restore();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
+    }
   }
 }
 
@@ -1683,7 +1764,10 @@ export function drawFx34RevealAndClosures(params: {
   currentTime: number;
 }) {
   const {ctx, canvasWidth, canvasHeight, effectItems, currentTime} = params;
-  const scaleFactor = Math.min(canvasWidth, canvasHeight) / 720;
+  if (canvasWidth <= 0 || canvasHeight <= 0 || !Number.isFinite(currentTime)) {
+    return;
+  }
+  const scaleFactor = Math.max(0.15, Math.min(canvasWidth, canvasHeight) / 720);
 
   for (const ef of effectItems) {
     if (ef.category !== 'fx34') continue;
@@ -1692,11 +1776,19 @@ export function drawFx34RevealAndClosures(params: {
     const opacity = clamp01(ef.opacity);
     if (intensity <= 0.01 || opacity <= 0.01) continue;
 
-    const dur = Math.max(0.1, ef.endTime - ef.startTime);
+    const dur = Math.max(0.1, finiteNum(ef.endTime - ef.startTime, 0.1));
     const localTime = Math.max(0, currentTime - ef.startTime);
     // Speed scales with intensity so 100% covers full transition cleanly
     const rawProg = clamp01(localTime / dur);
     const eased = easeInOutCubic(rawProg);
+
+    ctx.save();
+    try {
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
 
     // 5. Open 1 — horizontal cinema curtain / split gate opening from center outward
     if (ef.type === 'open-1') {
@@ -1720,7 +1812,7 @@ export function drawFx34RevealAndClosures(params: {
       ctx.fillStyle = `rgba(0, 0, 0, ${opacity.toFixed(3)})`;
       ctx.beginPath();
       ctx.rect(0, 0, canvasWidth, canvasHeight);
-      ctx.arc(canvasWidth / 2, canvasHeight / 2, Math.max(0, irisR), 0, Math.PI * 2, true);
+      ctx.arc(canvasWidth / 2, canvasHeight / 2, Math.max(0.5, irisR), 0, Math.PI * 2, true);
       ctx.fill('evenodd');
       ctx.restore();
       continue;
@@ -1741,7 +1833,7 @@ export function drawFx34RevealAndClosures(params: {
     // 8. Close 2 — circular iris shutter closing smoothly onto center
     if (ef.type === 'close-2') {
       const maxR = Math.hypot(canvasWidth / 2, canvasHeight / 2) * 1.05;
-      const irisR = Math.max(0, maxR * (1 - eased * (0.55 + intensity * 0.45)));
+      const irisR = Math.max(0.5, maxR * (1 - eased * (0.55 + intensity * 0.45)));
       ctx.save();
       ctx.fillStyle = `rgba(0, 0, 0, ${opacity.toFixed(3)})`;
       ctx.beginPath();
@@ -1792,8 +1884,8 @@ export function drawFx34RevealAndClosures(params: {
       // Deep cinema vignette darkening
       const cx = canvasWidth / 2;
       const cy = canvasHeight / 2;
-      const outer = Math.hypot(cx, cy);
-      const vg = ctx.createRadialGradient(cx, cy, outer * 0.1, cx, cy, outer);
+      const outer = safeRad(Math.hypot(cx, cy), 2);
+      const vg = ctx.createRadialGradient(cx, cy, Math.max(0.5, outer * 0.1), cx, cy, outer);
       vg.addColorStop(0, `rgba(10, 8, 6, ${(0.55 * fadeIn * intensity * opacity).toFixed(3)})`);
       vg.addColorStop(1, `rgba(0, 0, 0, ${(0.95 * fadeIn * opacity).toFixed(3)})`);
       ctx.fillStyle = vg;
@@ -1836,6 +1928,14 @@ export function drawFx34RevealAndClosures(params: {
       ctx.fillText('THE END', 0, 0);
       ctx.restore();
       continue;
+    }
+    } finally {
+      ctx.restore();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.filter = 'none';
+      ctx.shadowBlur = 0;
+      ctx.shadowColor = 'transparent';
     }
   }
 }

@@ -196,7 +196,22 @@ export type OverlayAnimationPreset =
   | 'fade'
   | 'typewriter'
   | 'slide-up'
+  | 'slide-down'
+  | 'slide-left'
+  | 'slide-right'
+  | 'zoom-in'
+  | 'zoom-out'
   | 'bounce'
+  | 'elastic-drop'
+  | 'rotate-spin'
+  | 'flip-3d'
+  | 'wipe-reveal'
+  | 'pulse-beat'
+  | 'float-wave'
+  | 'shake-vibrate'
+  | 'neon-glow'
+  | 'glitch-flicker'
+  | 'karaoke-highlight'
   | '3d-extrude';
 
 export type FaceAnchorPreset =
@@ -397,6 +412,7 @@ export interface TextOverlayItem {
   startTime: number;
   endTime: number;
   animation?: OverlayAnimationPreset;
+  animationSpeed?: number; // 0.5..2.5x speed multiplier
   anchorPreset?: FaceAnchorPreset;
   followMotion?: boolean;
 }

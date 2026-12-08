@@ -251,6 +251,8 @@ export type MediaSourceElement =
   | HTMLCanvasElement;
 
 const scratchCanvasPool = new Map<string, HTMLCanvasElement>();
+let sharpenOutBuffer: Uint8ClampedArray | null = null;
+let neonEdgeOutBuffer: Uint8ClampedArray | null = null;
 
 function getScratchCanvas(key: string): HTMLCanvasElement {
   let c = scratchCanvasPool.get(key);
@@ -259,6 +261,66 @@ function getScratchCanvas(key: string): HTMLCanvasElement {
     scratchCanvasPool.set(key, c);
   }
   return c;
+}
+
+export function pruneRendererScratchPools(activeOverlayIds?: Set<string>) {
+  for (const [key, canvas] of scratchCanvasPool.entries()) {
+    if (key.startsWith('chroma-overlay-') || key.startsWith('ai-overlay-')) {
+      const id = key.replace(/^(?:chroma|ai)-overlay-/, '');
+      if (activeOverlayIds && !activeOverlayIds.has(id)) {
+        canvas.width = 0;
+        canvas.height = 0;
+        scratchCanvasPool.delete(key);
+      }
+    }
+  }
+}
+
+export function clearRendererScratchPools() {
+  for (const canvas of scratchCanvasPool.values()) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  scratchCanvasPool.clear();
+  sharpenOutBuffer = null;
+  neonEdgeOutBuffer = null;
+}
+
+function finiteNum(v: number | undefined | null, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function clampFinite(
+  v: number | undefined | null,
+  min: number,
+  max: number,
+  fallback = min
+): number {
+  const n = finiteNum(v, fallback);
+  return n < min ? min : n > max ? max : n;
+}
+
+function safeRad(r: number, min = 0.5): number {
+  return Number.isFinite(r) ? Math.max(min, r) : min;
+}
+
+function continuousFadeEnvelope(localTime: number, dur: number): number {
+  if (!Number.isFinite(dur) || dur < 0.45) return 1;
+  const edge = Math.min(0.16, dur * 0.2);
+  const fadeIn = localTime < edge ? clampFinite(localTime / edge, 0, 1, 1) : 1;
+  const remaining = Math.max(0, dur - localTime);
+  const fadeOut = remaining < edge ? clampFinite(remaining / edge, 0, 1, 1) : 1;
+  return Math.min(fadeIn, fadeOut);
+}
+
+function resetCanvas2DState(ctx: CanvasRenderingContext2D) {
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.filter = 'none';
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 0;
 }
 
 function drawRoundedRect(
@@ -388,8 +450,11 @@ function applySharpenToCanvas(
   try {
     const imgData = ctx.getImageData(0, 0, w, h);
     const src = imgData.data;
-    const dst = new Uint8ClampedArray(src.length);
-    const strength = Math.min(1.8, (amount / 100) * 1.4);
+    if (!sharpenOutBuffer || sharpenOutBuffer.length !== src.length) {
+      sharpenOutBuffer = new Uint8ClampedArray(src.length);
+    }
+    const dst = sharpenOutBuffer;
+    const strength = Math.min(1.8, (clampFinite(amount, 0, 100, 0) / 100) * 1.4);
 
     for (let y = 0; y < h; y++) {
       const ym = y > 0 ? y - 1 : 0;
@@ -413,7 +478,9 @@ function applySharpenToCanvas(
       }
     }
 
-    ctx.putImageData(new ImageData(dst, w, h), 0, 0);
+    const dstImg = ctx.createImageData(w, h);
+    dstImg.data.set(dst);
+    ctx.putImageData(dstImg, 0, 0);
   } catch {
     // fallback to unsharpened draw if tainted
   }
@@ -499,6 +566,16 @@ function computeTimedMotionDelta(
   let shakeOffsetX = 0;
   let shakeOffsetY = 0;
 
+  if (
+    !Number.isFinite(currentTime) ||
+    !Number.isFinite(canvasWidth) ||
+    !Number.isFinite(canvasHeight) ||
+    canvasWidth <= 0 ||
+    canvasHeight <= 0
+  ) {
+    return {zoomMultiplier, offsetX, offsetY, angleDeg, shakeOffsetX, shakeOffsetY};
+  }
+
   for (const ef of effectItems) {
     if (
       ef.category !== 'motion' &&
@@ -506,31 +583,29 @@ function computeTimedMotionDelta(
     ) {
       continue;
     }
-    if (currentTime < ef.startTime || currentTime > ef.endTime) continue;
+    const startT = finiteNum(ef.startTime, 0);
+    const endT = finiteNum(ef.endTime, startT);
+    if (currentTime < startT || currentTime > endT) continue;
 
-    const dur = Math.max(0.1, ef.endTime - ef.startTime);
-    const rawProgress = Math.max(
-      0,
-      Math.min(1, (currentTime - ef.startTime) / dur)
-    );
+    const dur = Math.max(0.1, endT - startT);
+    const rawProgress = clampFinite((currentTime - startT) / dur, 0, 1, 0);
     const progress = easeInOutQuad(rawProgress);
     const strength =
-      Math.max(0, Math.min(1, ef.intensity)) *
-      Math.max(0, Math.min(1, ef.opacity));
+      clampFinite(ef.intensity, 0, 1, 0.5) * clampFinite(ef.opacity, 0, 1, 1);
     if (strength <= 0.005) continue;
 
     if (ef.type === 'zoom-in' || ef.type === 'zoom-out') {
       const targetScale =
         ef.targetZoom !== undefined
-          ? Math.max(1.05, Math.min(3.0, ef.targetZoom / 100))
+          ? clampFinite(ef.targetZoom / 100, 1.05, 3.0, 1.35)
           : 1 + 1.2 * strength;
       const effScale =
         ef.type === 'zoom-in'
           ? 1 + (targetScale - 1) * progress
           : targetScale - (targetScale - 1) * progress;
 
-      const fx = Math.max(0, Math.min(100, ef.zoomCenterX ?? 50)) / 100;
-      const fy = Math.max(0, Math.min(100, ef.zoomCenterY ?? 50)) / 100;
+      const fx = clampFinite(ef.zoomCenterX, 0, 100, 50) / 100;
+      const fy = clampFinite(ef.zoomCenterY, 0, 100, 50) / 100;
 
       offsetX += (0.5 - fx) * canvasWidth * (effScale - 1);
       offsetY += (0.5 - fy) * canvasHeight * (effScale - 1);
@@ -565,7 +640,7 @@ function computeTimedMotionDelta(
       } else {
         // Organic 78 BPM lub-dub double pulse
         const period = 60 / 78;
-        const phase = Math.max(0, currentTime - ef.startTime) % period;
+        const phase = Math.max(0, currentTime - startT) % period;
         const lub = Math.exp(-phase * 16);
         const dub =
           phase >= 0.16 ? 0.58 * Math.exp(-(phase - 0.16) * 19) : 0;
@@ -576,12 +651,12 @@ function computeTimedMotionDelta(
   }
 
   return {
-    zoomMultiplier,
-    offsetX,
-    offsetY,
-    angleDeg,
-    shakeOffsetX,
-    shakeOffsetY,
+    zoomMultiplier: clampFinite(zoomMultiplier, 0.25, 6.0, 1),
+    offsetX: finiteNum(offsetX, 0),
+    offsetY: finiteNum(offsetY, 0),
+    angleDeg: finiteNum(angleDeg, 0),
+    shakeOffsetX: finiteNum(shakeOffsetX, 0),
+    shakeOffsetY: finiteNum(shakeOffsetY, 0),
   };
 }
 
@@ -616,17 +691,29 @@ function drawTransformedSingleSource(params: {
     isExport,
   } = params;
 
+  if (
+    !Number.isFinite(naturalW) ||
+    !Number.isFinite(naturalH) ||
+    naturalW <= 0 ||
+    naturalH <= 0 ||
+    canvasWidth <= 0 ||
+    canvasHeight <= 0
+  ) {
+    return;
+  }
+
   const baseScale =
     fitMode === 'cover'
       ? Math.max(canvasWidth / naturalW, canvasHeight / naturalH)
       : Math.min(canvasWidth / naturalW, canvasHeight / naturalH);
 
-  const drawW = naturalW * baseScale;
-  const drawH = naturalH * baseScale;
+  const drawW = finiteNum(naturalW * baseScale, canvasWidth);
+  const drawH = finiteNum(naturalH * baseScale, canvasHeight);
+  if (drawW <= 0 || drawH <= 0) return;
 
   let finalSource = source;
   const activeDims = getCanvasSourceDims(source, naturalW, naturalH);
-  if (filters.sharpen > 0) {
+  if (finiteNum(filters.sharpen, 0) > 0 && activeDims.w > 0 && activeDims.h > 0) {
     finalSource = applySharpenToCanvas(
       source,
       activeDims.w,
@@ -636,17 +723,19 @@ function drawTransformedSingleSource(params: {
     );
   }
 
+  const safeClipProgress = clampFinite(clipProgress, 0, 1, 0);
+  const safeTime = finiteNum(currentTime, 0);
   let animZoom = 1;
   let shakeOffsetX = 0;
   let shakeOffsetY = 0;
   let shakeAngleDeg = 0;
 
   if (motionTransform.preset === 'zoom-in') {
-    animZoom = 1 + 0.28 * Math.min(1, Math.max(0, clipProgress));
+    animZoom = 1 + 0.28 * safeClipProgress;
   } else if (motionTransform.preset === 'zoom-out') {
-    animZoom = 1.28 - 0.28 * Math.min(1, Math.max(0, clipProgress));
+    animZoom = 1.28 - 0.28 * safeClipProgress;
   } else if (motionTransform.preset === 'camera-shake') {
-    const t = currentTime;
+    const t = safeTime;
     shakeOffsetX =
       (Math.sin(t * 17.3) * 0.6 + Math.cos(t * 29.1) * 0.4) *
       (canvasWidth * 0.014);
@@ -657,92 +746,109 @@ function drawTransformedSingleSource(params: {
     animZoom = 1.06;
   }
 
-  const timedZoom = timedMotion ? timedMotion.zoomMultiplier : 1;
-  const totalZoom = (motionTransform.zoom / 100) * animZoom * timedZoom;
-  const panPxX =
-    (motionTransform.panX / 100) * (canvasWidth * 0.5) +
-    shakeOffsetX +
-    (timedMotion ? timedMotion.offsetX : 0);
-  const panPxY =
-    (motionTransform.panY / 100) * (canvasHeight * 0.5) +
-    shakeOffsetY +
-    (timedMotion ? timedMotion.offsetY : 0);
-  const rad =
-    ((motionTransform.rotate +
+  const timedZoom = timedMotion ? finiteNum(timedMotion.zoomMultiplier, 1) : 1;
+  const totalZoom = clampFinite(
+    (finiteNum(motionTransform.zoom, 100) / 100) * animZoom * timedZoom,
+    0.05,
+    8.0,
+    1
+  );
+  const panPxX = finiteNum(
+    (finiteNum(motionTransform.panX, 0) / 100) * (canvasWidth * 0.5) +
+      shakeOffsetX +
+      (timedMotion ? finiteNum(timedMotion.offsetX, 0) : 0),
+    0
+  );
+  const panPxY = finiteNum(
+    (finiteNum(motionTransform.panY, 0) / 100) * (canvasHeight * 0.5) +
+      shakeOffsetY +
+      (timedMotion ? finiteNum(timedMotion.offsetY, 0) : 0),
+    0
+  );
+  const rad = finiteNum(
+    ((finiteNum(motionTransform.rotate, 0) +
       shakeAngleDeg +
-      (timedMotion ? timedMotion.angleDeg : 0)) *
+      (timedMotion ? finiteNum(timedMotion.angleDeg, 0) : 0)) *
       Math.PI) /
-    180;
+      180,
+    0
+  );
   const scaleX = totalZoom * (motionTransform.flipH ? -1 : 1);
   const scaleY = totalZoom * (motionTransform.flipV ? -1 : 1);
 
   ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.translate(canvasWidth / 2 + panPxX, canvasHeight / 2 + panPxY);
-  if (rad !== 0) ctx.rotate(rad);
-  ctx.scale(scaleX, scaleY);
-  ctx.filter = buildCanvasFilterString(filters);
-  const drawSrcDims = getCanvasSourceDims(finalSource, naturalW, naturalH);
-  ctx.drawImage(
-    finalSource,
-    0,
-    0,
-    drawSrcDims.w,
-    drawSrcDims.h,
-    -drawW / 2,
-    -drawH / 2,
-    drawW,
-    drawH
-  );
+  try {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.translate(canvasWidth / 2 + panPxX, canvasHeight / 2 + panPxY);
+    if (rad !== 0) ctx.rotate(rad);
+    ctx.scale(scaleX, scaleY);
+    ctx.filter = buildCanvasFilterString(filters);
+    const drawSrcDims = getCanvasSourceDims(finalSource, naturalW, naturalH);
+    if (drawSrcDims.w <= 0 || drawSrcDims.h <= 0) return;
 
-  if (filters.preset === 'glitch') {
-    const pulse = Math.abs(Math.sin(currentTime * 14.7));
-    const offset = (4 + pulse * 14) * (canvasWidth / 1280);
-    ctx.globalAlpha = 0.32;
-    ctx.globalCompositeOperation = 'screen';
     ctx.drawImage(
       finalSource,
       0,
       0,
       drawSrcDims.w,
       drawSrcDims.h,
-      -drawW / 2 + offset,
-      -drawH / 2,
-      drawW,
-      drawH
-    );
-    ctx.drawImage(
-      finalSource,
-      0,
-      0,
-      drawSrcDims.w,
-      drawSrcDims.h,
-      -drawW / 2 - offset,
+      -drawW / 2,
       -drawH / 2,
       drawW,
       drawH
     );
 
-    const barSeed = Math.sin(currentTime * 23.1);
-    if (barSeed > 0.25) {
-      const sliceY = -drawH / 2 + (barSeed * 0.7 + 0.15) * drawH;
-      const sliceH = Math.max(8, drawH * 0.06);
-      ctx.globalAlpha = 0.45;
+    if (filters.preset === 'glitch') {
+      const pulse = Math.abs(Math.sin(safeTime * 14.7));
+      const offset = (4 + pulse * 14) * (canvasWidth / 1280);
+      ctx.globalAlpha = 0.32;
+      ctx.globalCompositeOperation = 'screen';
       ctx.drawImage(
         finalSource,
         0,
-        (barSeed * 0.7 + 0.15) * drawSrcDims.h,
+        0,
         drawSrcDims.w,
-        Math.max(8, drawSrcDims.h * 0.06),
-        -drawW / 2 + offset * 2.2,
-        sliceY,
+        drawSrcDims.h,
+        -drawW / 2 + offset,
+        -drawH / 2,
         drawW,
-        sliceH
+        drawH
       );
+      ctx.drawImage(
+        finalSource,
+        0,
+        0,
+        drawSrcDims.w,
+        drawSrcDims.h,
+        -drawW / 2 - offset,
+        -drawH / 2,
+        drawW,
+        drawH
+      );
+
+      const barSeed = Math.sin(safeTime * 23.1);
+      if (barSeed > 0.25) {
+        const sliceY = -drawH / 2 + (barSeed * 0.7 + 0.15) * drawH;
+        const sliceH = Math.max(8, drawH * 0.06);
+        ctx.globalAlpha = 0.45;
+        ctx.drawImage(
+          finalSource,
+          0,
+          (barSeed * 0.7 + 0.15) * drawSrcDims.h,
+          drawSrcDims.w,
+          Math.max(8, drawSrcDims.h * 0.06),
+          -drawW / 2 + offset * 2.2,
+          sliceY,
+          drawW,
+          sliceH
+        );
+      }
     }
+  } finally {
+    ctx.restore();
+    resetCanvas2DState(ctx);
   }
-  ctx.restore();
 }
 
 function drawColorGradingAndVignette(
@@ -801,17 +907,17 @@ function drawColorGradingAndVignette(
     ctx.restore();
   }
 
-  if (filters.vignette > 0) {
+  if (finiteNum(filters.vignette, 0) > 0 && canvasWidth > 0 && canvasHeight > 0) {
     ctx.save();
     const cx = canvasWidth / 2;
     const cy = canvasHeight / 2;
-    const outerR = Math.hypot(cx, cy);
-    const innerR = outerR * (0.48 - (filters.vignette / 100) * 0.22);
-    const strength = Math.min(0.92, (filters.vignette / 100) * 0.88);
+    const outerR = safeRad(Math.hypot(cx, cy), 2);
+    const innerR = Math.min(outerR - 0.5, Math.max(0, outerR * (0.48 - (clampFinite(filters.vignette, 0, 100, 0) / 100) * 0.22)));
+    const strength = Math.min(0.92, (clampFinite(filters.vignette, 0, 100, 0) / 100) * 0.88);
     const radGrad = ctx.createRadialGradient(
       cx,
       cy,
-      Math.max(0, innerR),
+      innerR,
       cx,
       cy,
       outerR
@@ -830,7 +936,7 @@ function drawFaceGlowBeautyPass(
   canvasHeight: number,
   faceGlow: number
 ) {
-  if (faceGlow <= 0) return;
+  if (finiteNum(faceGlow, 0) <= 0 || canvasWidth <= 0 || canvasHeight <= 0) return;
   const amount = Math.min(1, Math.max(0, faceGlow / 100));
   const glowCanvas = getScratchCanvas('face-glow-pass');
   const scale = 0.35;
@@ -860,7 +966,7 @@ function drawFaceGlowBeautyPass(
 
   const cx = canvasWidth / 2;
   const cy = canvasHeight * 0.46;
-  const r = Math.hypot(canvasWidth, canvasHeight) * 0.48;
+  const r = safeRad(Math.hypot(canvasWidth, canvasHeight) * 0.48, 2);
   const rad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
   rad.addColorStop(0, `rgba(255, 242, 232, ${(amount * 0.14).toFixed(3)})`);
   rad.addColorStop(1, 'rgba(255, 242, 232, 0)');
@@ -1135,7 +1241,12 @@ function drawNeonEdgePass(
   try {
     const img = ectx.getImageData(0, 0, w, h);
     const src = img.data;
-    const out = new Uint8ClampedArray(src.length);
+    if (!neonEdgeOutBuffer || neonEdgeOutBuffer.length !== src.length) {
+      neonEdgeOutBuffer = new Uint8ClampedArray(src.length);
+    } else {
+      neonEdgeOutBuffer.fill(0);
+    }
+    const out = neonEdgeOutBuffer;
     const thresh = Math.max(24, 58 - intensity * 26);
     const phase = Math.sin(localTime * 1.4) * 0.5 + 0.5;
 
@@ -1168,7 +1279,9 @@ function drawNeonEdgePass(
         }
       }
     }
-    ectx.putImageData(new ImageData(out, w, h), 0, 0);
+    const dstImg = ectx.createImageData(w, h);
+    dstImg.data.set(out);
+    ectx.putImageData(dstImg, 0, 0);
 
     const glowCanvas = getScratchCanvas('neon-edge-glow');
     if (glowCanvas.width !== w || glowCanvas.height !== h) {
@@ -1255,11 +1368,11 @@ function drawFocusPullPass(
   // Subtle darkening outer vignette to frame the subject
   const vCx = canvasWidth * 0.5;
   const vCy = canvasHeight * 0.48;
-  const vOuter = Math.hypot(canvasWidth, canvasHeight) * 0.56;
+  const vOuter = safeRad(Math.hypot(canvasWidth, canvasHeight) * 0.56, 2);
   const vGrad = ctx.createRadialGradient(
     vCx,
     vCy,
-    vOuter * 0.36,
+    Math.max(0.5, vOuter * 0.36),
     vCx,
     vCy,
     vOuter
@@ -1284,17 +1397,25 @@ function drawStudioAndCinemaVfx(
   beatTimes: number[],
   isExport: boolean
 ) {
-  const scaleFactor = Math.min(canvasWidth, canvasHeight) / 720;
+  if (canvasWidth <= 0 || canvasHeight <= 0 || !Number.isFinite(currentTime)) {
+    return;
+  }
+  const scaleFactor = Math.max(0.15, Math.min(canvasWidth, canvasHeight) / 720);
 
   for (const ef of effectItems) {
     if (ef.category !== 'studio' && ef.category !== 'cinema') continue;
     if (currentTime < ef.startTime || currentTime > ef.endTime) continue;
 
-    const intensity = Math.max(0, Math.min(1, ef.intensity));
-    const opacity = Math.max(0, Math.min(1, ef.opacity));
-    if (intensity <= 0.01 || opacity <= 0.01) continue;
+    const intensity = clampFinite(ef.intensity, 0, 1, 0.5);
+    const dur = Math.max(0.1, finiteNum(ef.endTime - ef.startTime, 0.1));
     const localTime = Math.max(0, currentTime - ef.startTime);
+    const opacity =
+      clampFinite(ef.opacity, 0, 1, 1) * continuousFadeEnvelope(localTime, dur);
+    if (intensity <= 0.01 || opacity <= 0.01) continue;
 
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
     if (ef.type === 'halation') {
       const snapshot = drawSnapshotOfCanvas(ctx, canvasWidth, canvasHeight);
       if (snapshot) {
@@ -1588,6 +1709,10 @@ function drawStudioAndCinemaVfx(
         ctx.restore();
       }
     }
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
   }
 }
 
@@ -1598,7 +1723,10 @@ function drawWeatherEffects(
   effectItems: TimelineEffectItem[],
   currentTime: number
 ) {
-  const scaleFactor = Math.min(canvasWidth, canvasHeight) / 720;
+  if (canvasWidth <= 0 || canvasHeight <= 0 || !Number.isFinite(currentTime)) {
+    return;
+  }
+  const scaleFactor = Math.max(0.15, Math.min(canvasWidth, canvasHeight) / 720);
 
   for (const ef of effectItems) {
     if (ef.category !== 'weather') continue;
@@ -1606,14 +1734,17 @@ function drawWeatherEffects(
       continue;
     }
 
-    const intensity = Math.max(0, Math.min(1, ef.intensity));
-    const opacity = Math.max(0, Math.min(1, ef.opacity));
-    if (intensity <= 0.01 || opacity <= 0.01) continue;
+    const intensity = clampFinite(ef.intensity, 0, 1, 0.5);
+    const dur = Math.max(0.1, finiteNum(ef.endTime - ef.startTime, 0.1));
     const localTime = Math.max(0, currentTime - ef.startTime);
+    const opacity =
+      clampFinite(ef.opacity, 0, 1, 1) * continuousFadeEnvelope(localTime, dur);
+    if (intensity <= 0.01 || opacity <= 0.01) continue;
     const baseSeed = hashSeed(ef.id);
 
     ctx.save();
-
+    try {
+      resetCanvas2DState(ctx);
     if (ef.type === 'rain') {
       const count = Math.round(55 + intensity * 145);
       ctx.lineCap = 'round';
@@ -1755,12 +1886,14 @@ function drawWeatherEffects(
 
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(x, y, puffRadius, 0, Math.PI * 2);
+        ctx.arc(x, y, safeRad(puffRadius, 1), 0, Math.PI * 2);
         ctx.fill();
       }
     }
-
-    ctx.restore();
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
   }
 }
 
@@ -2196,10 +2329,26 @@ function drawClipTransition(params: {
 interface AnimationEval {
   alphaMult: number;
   scaleMult: number;
+  scaleXMult: number;
+  scaleYMult: number;
+  rotateDeg: number;
   offsetX: number;
   offsetY: number;
-  revealFrac: number; // used by typewriter
+  revealFrac: number; // used by typewriter & wipe-reveal
   extrude3D: boolean;
+  neonGlowIntensity: number; // 0..1
+  glitchOffset: number; // px horizontal RGB split
+  karaokeProgress: number; // -1 when inactive, 0..1 highlight sweep
+}
+
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+function easeOutBack(t: number): number {
+  const c1 = 1.70158;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
 }
 
 function evaluateOverlayAnimation(
@@ -2207,23 +2356,32 @@ function evaluateOverlayAnimation(
   currentTime: number,
   startTime: number,
   endTime: number,
-  scaleFactor: number
+  scaleFactor: number,
+  animationSpeed = 1
 ): AnimationEval {
   const result: AnimationEval = {
     alphaMult: 1,
     scaleMult: 1,
+    scaleXMult: 1,
+    scaleYMult: 1,
+    rotateDeg: 0,
     offsetX: 0,
     offsetY: 0,
     revealFrac: 1,
     extrude3D: anim === '3d-extrude',
+    neonGlowIntensity: 0,
+    glitchOffset: 0,
+    karaokeProgress: -1,
   };
   if (!anim || anim === 'none') return result;
 
+  const speed = Math.max(0.4, Math.min(3.0, animationSpeed));
   const dur = Math.max(0.25, endTime - startTime);
   const elapsed = Math.max(0, currentTime - startTime);
   const remaining = Math.max(0, endTime - currentTime);
-  const inDur = Math.min(0.6, dur * 0.38);
-  const outDur = Math.min(0.45, dur * 0.25);
+  const loopT = elapsed * speed;
+  const inDur = Math.min(dur * 0.48, 0.58 / speed);
+  const outDur = Math.min(dur * 0.3, 0.42 / speed);
 
   const pIn = inDur > 0 ? Math.min(1, elapsed / inDur) : 1;
   const pOut = outDur > 0 ? Math.min(1, remaining / outDur) : 1;
@@ -2231,31 +2389,104 @@ function evaluateOverlayAnimation(
   if (anim === 'fade') {
     result.alphaMult = Math.min(pIn, pOut);
   } else if (anim === 'pop') {
-    // Elastic overshoot pop
     const popScale =
       pIn < 0.7
-        ? 0.25 + (pIn / 0.7) * 0.9
-        : 1.15 - ((pIn - 0.7) / 0.3) * 0.15;
+        ? 0.22 + (pIn / 0.7) * 0.94
+        : 1.16 - ((pIn - 0.7) / 0.3) * 0.16;
     result.scaleMult = popScale * (0.75 + 0.25 * pOut);
     result.alphaMult = Math.min(1, pIn * 2.5) * pOut;
   } else if (anim === 'slide-up') {
-    const eIn = 1 - Math.pow(1 - pIn, 3);
-    result.offsetY = (1 - eIn) * 56 * scaleFactor - (1 - pOut) * 28 * scaleFactor;
+    const eIn = easeOutCubic(pIn);
+    result.offsetY = (1 - eIn) * 62 * scaleFactor - (1 - pOut) * 28 * scaleFactor;
     result.alphaMult = Math.min(pIn * 1.4, pOut);
+  } else if (anim === 'slide-down') {
+    const eIn = easeOutCubic(pIn);
+    result.offsetY = (1 - eIn) * -62 * scaleFactor + (1 - pOut) * 28 * scaleFactor;
+    result.alphaMult = Math.min(pIn * 1.4, pOut);
+  } else if (anim === 'slide-left') {
+    const eIn = easeOutCubic(pIn);
+    result.offsetX = (1 - eIn) * 95 * scaleFactor - (1 - pOut) * 45 * scaleFactor;
+    result.alphaMult = Math.min(pIn * 1.5, pOut);
+  } else if (anim === 'slide-right') {
+    const eIn = easeOutCubic(pIn);
+    result.offsetX = (1 - eIn) * -95 * scaleFactor + (1 - pOut) * 45 * scaleFactor;
+    result.alphaMult = Math.min(pIn * 1.5, pOut);
+  } else if (anim === 'zoom-in') {
+    const eIn = easeOutCubic(pIn);
+    const slowGrow = 1 + 0.08 * Math.min(1, (elapsed * speed) / dur);
+    result.scaleMult = (0.35 + 0.65 * eIn) * slowGrow;
+    result.alphaMult = Math.min(1, pIn * 1.8) * pOut;
+  } else if (anim === 'zoom-out') {
+    const eIn = easeOutCubic(pIn);
+    result.scaleMult = 1.85 - 0.85 * eIn;
+    result.alphaMult = Math.min(1, pIn * 1.8) * pOut;
   } else if (anim === 'bounce') {
     const bounceIn =
       pIn < 1
         ? 1 - Math.abs(Math.cos(pIn * Math.PI * 2.2)) * (1 - pIn)
         : 1;
     result.offsetY =
-      (1 - bounceIn) * -46 * scaleFactor +
-      Math.sin(elapsed * 4.5) * 5 * scaleFactor;
+      (1 - bounceIn) * -52 * scaleFactor +
+      Math.sin(loopT * 4.5) * 5 * scaleFactor;
     result.scaleMult = 0.85 + bounceIn * 0.15;
     result.alphaMult = Math.min(1, pIn * 2) * pOut;
+  } else if (anim === 'elastic-drop') {
+    const spring =
+      pIn < 1
+        ? 1 - Math.exp(-5.2 * pIn) * Math.cos(pIn * Math.PI * 3.5)
+        : 1;
+    result.offsetY = (1 - spring) * -96 * scaleFactor;
+    result.scaleMult = 0.9 + spring * 0.1;
+    result.alphaMult = Math.min(1, pIn * 3.0) * pOut;
+  } else if (anim === 'rotate-spin') {
+    const eIn = easeOutBack(pIn);
+    result.rotateDeg = (1 - eIn) * 360;
+    result.scaleMult = Math.max(0.25, 0.25 + 0.75 * easeOutCubic(pIn));
+    result.alphaMult = Math.min(1, pIn * 2.2) * pOut;
+  } else if (anim === 'flip-3d') {
+    const eIn = easeOutCubic(pIn);
+    const angle = (1 - eIn) * Math.PI * 0.5;
+    result.scaleXMult = Math.max(0.08, Math.cos(angle));
+    result.scaleMult = 0.92 + 0.08 * eIn;
+    result.alphaMult = Math.min(1, pIn * 2.0) * pOut;
+  } else if (anim === 'wipe-reveal') {
+    result.revealFrac = Math.max(0.03, easeOutCubic(pIn));
+    result.alphaMult = pOut;
   } else if (anim === 'typewriter') {
-    const typeWindow = Math.min(dur * 0.75, Math.max(0.8, dur * 0.55));
+    const typeWindow = Math.min(dur * 0.75, Math.max(0.5, (dur * 0.55) / speed));
     result.revealFrac = Math.max(0.08, Math.min(1, elapsed / typeWindow));
     result.alphaMult = pOut;
+  } else if (anim === 'pulse-beat') {
+    const beat = Math.pow(Math.max(0, Math.sin(loopT * Math.PI * 2.2)), 2);
+    result.scaleMult = (1 + 0.11 * beat) * Math.min(1, pIn * 2.5);
+    result.alphaMult = Math.min(1, pIn * 2.5) * pOut;
+  } else if (anim === 'float-wave') {
+    result.offsetY = Math.sin(loopT * 2.8) * 11 * scaleFactor;
+    result.rotateDeg = Math.sin(loopT * 2.0) * 2.6;
+    result.alphaMult = Math.min(1, pIn * 2.0) * pOut;
+  } else if (anim === 'shake-vibrate') {
+    result.offsetX = Math.sin(loopT * 38.0) * 4.5 * scaleFactor;
+    result.offsetY = Math.cos(loopT * 43.0) * 3.5 * scaleFactor;
+    result.rotateDeg = Math.sin(loopT * 29.0) * 2.0;
+    result.alphaMult = Math.min(1, pIn * 2.5) * pOut;
+  } else if (anim === 'neon-glow') {
+    const pulse = 0.45 + 0.55 * Math.sin(loopT * 5.2);
+    result.neonGlowIntensity = pulse;
+    result.scaleMult = 1 + 0.025 * Math.sin(loopT * 5.2);
+    result.alphaMult = Math.min(1, pIn * 2.0) * pOut;
+  } else if (anim === 'glitch-flicker') {
+    const burst = Math.sin(loopT * 7.3) > 0.35;
+    result.glitchOffset = burst
+      ? Math.sin(loopT * 61.7) * 8 * scaleFactor
+      : 0;
+    result.alphaMult =
+      (burst && Math.sin(loopT * 83.0) < -0.55 ? 0.45 : 1) *
+      Math.min(1, pIn * 2.5) *
+      pOut;
+  } else if (anim === 'karaoke-highlight') {
+    const sweepDur = Math.max(0.35, dur / speed);
+    result.karaokeProgress = Math.max(0, Math.min(1, elapsed / sweepDur));
+    result.alphaMult = Math.min(1, pIn * 2.5) * pOut;
   } else if (anim === '3d-extrude') {
     const eIn = easeInOutQuad(pIn);
     result.scaleMult = 0.85 + 0.15 * eIn;
@@ -2337,15 +2568,22 @@ export function renderEditorFrame(params: {
   const effectivePrimaryMotion = primaryClipMotion ?? motionTransform;
   const effectiveOutgoingMotion = outgoingClipMotion ?? motionTransform;
 
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.filter = 'none';
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+  const textBounds: TextOverlayBounds[] = [];
+  const overlayBounds: OverlayLayerBounds[] = [];
+  if (canvasWidth <= 0 || canvasHeight <= 0 || !Number.isFinite(currentTime)) {
+    return {textBounds, overlayBounds};
+  }
 
-  const mainReady = isMediaReady(primarySource);
-  const outgoingReady = isMediaReady(outgoingSource);
+  ctx.save();
+  try {
+    resetCanvas2DState(ctx);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, canvasWidth, canvasHeight);
+
+    const mainReady = isMediaReady(primarySource);
+    const outgoingReady = isMediaReady(outgoingSource);
 
   // 1. Background Replacement Layer (when Main Video BG removal is enabled)
   if (mainReady && primarySource && mainBgRemoval.mode !== 'none') {
@@ -2456,8 +2694,7 @@ export function renderEditorFrame(params: {
   }
 
   // 2.2 Non-sticker, non-watermark PIP Overlays
-  const overlayBounds: OverlayLayerBounds[] = [];
-  const scaleFactor = Math.min(canvasWidth, canvasHeight) / 720;
+  const scaleFactor = Math.max(0.15, Math.min(canvasWidth, canvasHeight) / 720);
 
   const drawSingleOverlay = (
     overlay: OverlayLayerItem,
@@ -2573,7 +2810,11 @@ export function renderEditorFrame(params: {
       }
     }
 
-    if (overlay.animation === 'typewriter' && anim.revealFrac < 1) {
+    if (
+      (overlay.animation === 'typewriter' ||
+        overlay.animation === 'wipe-reveal') &&
+      anim.revealFrac < 1
+    ) {
       ctx.beginPath();
       ctx.rect(left, top, drawW * anim.revealFrac, drawH);
       ctx.clip();
@@ -2581,7 +2822,8 @@ export function renderEditorFrame(params: {
 
     const overlaySrcDims = getCanvasSourceDims(cutout, drawW, drawH);
 
-    const overlayRotationRad = ((overlay.rotation ?? 0) * Math.PI) / 180;
+    const overlayRotationRad =
+      (((overlay.rotation ?? 0) + anim.rotateDeg) * Math.PI) / 180;
 
     if (applyImageOnlyVisualFx) {
       const ovDur = Math.max(0.1, overlay.endTime - overlay.startTime);
@@ -2608,11 +2850,14 @@ export function renderEditorFrame(params: {
         (motionTransform.panY / 100) * (canvasHeight * 0.5) +
         timedMotion.offsetY;
       const rad =
-        ((motionTransform.rotate + timedMotion.angleDeg + (overlay.rotation ?? 0)) *
+        ((motionTransform.rotate +
+          timedMotion.angleDeg +
+          (overlay.rotation ?? 0) +
+          anim.rotateDeg) *
           Math.PI) /
         180;
-      const sx = totalZoom * (motionTransform.flipH ? -1 : 1);
-      const sy = totalZoom * (motionTransform.flipV ? -1 : 1);
+      const sx = totalZoom * anim.scaleXMult * (motionTransform.flipH ? -1 : 1);
+      const sy = totalZoom * anim.scaleYMult * (motionTransform.flipV ? -1 : 1);
       ctx.translate(centerX + panPxX, centerY + panPxY);
       if (rad !== 0) ctx.rotate(rad);
       if (stickerLocalNudgeX !== 0 || stickerLocalNudgeY !== 0) {
@@ -2641,7 +2886,10 @@ export function renderEditorFrame(params: {
       if (stickerLocalNudgeX !== 0 || stickerLocalNudgeY !== 0) {
         ctx.translate(stickerLocalNudgeX, stickerLocalNudgeY);
       }
-      ctx.scale(anim.scaleMult * stickerPulse, anim.scaleMult * stickerPulse);
+      ctx.scale(
+        anim.scaleMult * anim.scaleXMult * stickerPulse,
+        anim.scaleMult * anim.scaleYMult * stickerPulse
+      );
       if (isStickerLike) {
         ctx.drawImage(cutout, -drawW / 2, -drawH / 2, drawW, drawH);
       } else {
@@ -2720,11 +2968,22 @@ export function renderEditorFrame(params: {
   // 2.4 Global Color Grading, Vignette, Face Glow & Timed Filter/Glitch/FX34 Transforms
   if (mainReady || hasActivePipOverlay) {
     const gradingFilters = mainReady ? effectivePrimaryFilters : filters;
-    drawColorGradingAndVignette(ctx, canvasWidth, canvasHeight, gradingFilters);
-    if (gradingFilters.faceGlow > 0) {
-      drawFaceGlowBeautyPass(ctx, canvasWidth, canvasHeight, gradingFilters.faceGlow);
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
+      drawColorGradingAndVignette(ctx, canvasWidth, canvasHeight, gradingFilters);
+      if (finiteNum(gradingFilters.faceGlow, 0) > 0) {
+        drawFaceGlowBeautyPass(ctx, canvasWidth, canvasHeight, gradingFilters.faceGlow);
+      }
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
     }
-    if (effectItems.length > 0) {
+  }
+  if (effectItems.length > 0) {
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
       drawFx34FrameTransforms({
         ctx,
         canvasWidth,
@@ -2735,6 +2994,14 @@ export function renderEditorFrame(params: {
         takeSnapshot: (key) =>
           drawSnapshotOfCanvas(ctx, canvasWidth, canvasHeight, key),
       });
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
+
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
       drawTimedFilterAndGlitchEffects(
         ctx,
         canvasWidth,
@@ -2742,6 +3009,14 @@ export function renderEditorFrame(params: {
         effectItems,
         currentTime
       );
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
+
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
       drawStudioAndCinemaVfx(
         ctx,
         canvasWidth,
@@ -2751,47 +3026,38 @@ export function renderEditorFrame(params: {
         beatTimes,
         isExport
       );
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
     }
-  } else if (effectItems.length > 0) {
-    drawFx34FrameTransforms({
-      ctx,
-      canvasWidth,
-      canvasHeight,
-      effectItems,
-      currentTime,
-      isExport,
-      takeSnapshot: (key) =>
-        drawSnapshotOfCanvas(ctx, canvasWidth, canvasHeight, key),
-    });
-    drawTimedFilterAndGlitchEffects(
-      ctx,
-      canvasWidth,
-      canvasHeight,
-      effectItems,
-      currentTime
-    );
-    drawStudioAndCinemaVfx(
-      ctx,
-      canvasWidth,
-      canvasHeight,
-      effectItems,
-      currentTime,
-      beatTimes,
-      isExport
-    );
   }
 
   // 2.6 Weather & FX34 Overlay Particle/Light Effects Track
   if (effectItems.length > 0) {
-    drawWeatherEffects(ctx, canvasWidth, canvasHeight, effectItems, currentTime);
-    drawFx34OverlayEffects({
-      ctx,
-      canvasWidth,
-      canvasHeight,
-      effectItems,
-      currentTime,
-      beatTimes,
-    });
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
+      drawWeatherEffects(ctx, canvasWidth, canvasHeight, effectItems, currentTime);
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
+
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
+      drawFx34OverlayEffects({
+        ctx,
+        canvasWidth,
+        canvasHeight,
+        effectItems,
+        currentTime,
+        beatTimes,
+      });
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
   }
 
   // 3. Stickers, Custom Logos & Official JIT Watermark Layers (crisp above VFX & weather)
@@ -2807,12 +3073,17 @@ export function renderEditorFrame(params: {
     if (currentTime < overlay.startTime || currentTime > overlay.endTime) {
       continue;
     }
-    drawSingleOverlay(overlay, false);
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
+      drawSingleOverlay(overlay, false);
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
   }
 
   // 4. Animated Text Overlays
-  const textBounds: TextOverlayBounds[] = [];
-
   for (const overlay of textOverlays) {
     if (currentTime < overlay.startTime || currentTime > overlay.endTime) {
       continue;
@@ -2825,7 +3096,8 @@ export function renderEditorFrame(params: {
       currentTime,
       overlay.startTime,
       overlay.endTime,
-      scaleFactor
+      scaleFactor,
+      overlay.animationSpeed ?? 1
     );
 
     const displayRaw =
@@ -2869,7 +3141,8 @@ export function renderEditorFrame(params: {
     const boxLeft = centerX - boxWidth / 2;
     const boxTop = centerY - boxHeight / 2;
 
-    const textRotationRad = ((overlay.rotation ?? 0) * Math.PI) / 180;
+    const textRotationRad =
+      (((overlay.rotation ?? 0) + anim.rotateDeg) * Math.PI) / 180;
     const textOpacity = Math.max(0.1, Math.min(1, overlay.opacity ?? 1));
     const bgOpacity = Math.max(0, Math.min(1, overlay.backgroundOpacity ?? 1));
     const wantShadow = overlay.hasShadow ?? !overlay.hasBackground;
@@ -2878,8 +3151,14 @@ export function renderEditorFrame(params: {
     ctx.save();
     ctx.translate(centerX, centerY);
     if (textRotationRad !== 0) ctx.rotate(textRotationRad);
-    ctx.scale(anim.scaleMult, anim.scaleMult);
+    ctx.scale(anim.scaleMult * anim.scaleXMult, anim.scaleMult * anim.scaleYMult);
     ctx.translate(-centerX, -centerY);
+
+    if (overlay.animation === 'wipe-reveal' && anim.revealFrac < 1) {
+      ctx.beginPath();
+      ctx.rect(boxLeft, boxTop, boxWidth * anim.revealFrac, boxHeight);
+      ctx.clip();
+    }
 
     if (overlay.hasBackground && bgOpacity > 0) {
       ctx.save();
@@ -2916,7 +3195,34 @@ export function renderEditorFrame(params: {
       }
     }
 
-    if (wantShadow && !anim.extrude3D) {
+    if (anim.glitchOffset !== 0) {
+      ctx.save();
+      ctx.globalAlpha = anim.alphaMult * textOpacity * 0.72;
+      ctx.fillStyle = '#22D3EE';
+      lines.forEach((line, index) => {
+        ctx.fillText(
+          line,
+          centerX + anim.glitchOffset,
+          startY + index * lineHeight - 1.5 * scaleFactor
+        );
+      });
+      ctx.fillStyle = '#F43F5E';
+      lines.forEach((line, index) => {
+        ctx.fillText(
+          line,
+          centerX - anim.glitchOffset,
+          startY + index * lineHeight + 1.5 * scaleFactor
+        );
+      });
+      ctx.restore();
+    }
+
+    if (anim.neonGlowIntensity > 0) {
+      ctx.shadowColor = overlay.color;
+      ctx.shadowBlur = (10 + 18 * anim.neonGlowIntensity) * scaleFactor;
+      ctx.shadowOffsetX = 0;
+      ctx.shadowOffsetY = 0;
+    } else if (wantShadow && !anim.extrude3D) {
       ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
       ctx.shadowBlur = Math.max(4, scaledFontSize * 0.18);
       ctx.shadowOffsetX = 0;
@@ -2936,16 +3242,38 @@ export function renderEditorFrame(params: {
       lines.forEach((line, index) => {
         ctx.strokeText(line, centerX, startY + index * lineHeight);
       });
-      // Prevent double shadow on fill pass over stroke
-      ctx.shadowColor = 'transparent';
-      ctx.shadowBlur = 0;
-      ctx.shadowOffsetY = 0;
+      if (anim.neonGlowIntensity <= 0) {
+        ctx.shadowColor = 'transparent';
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetY = 0;
+      }
     }
 
     ctx.fillStyle = overlay.color;
     lines.forEach((line, index) => {
       ctx.fillText(line, centerX, startY + index * lineHeight);
     });
+
+    if (anim.karaokeProgress > 0) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        boxLeft,
+        boxTop,
+        boxWidth * Math.min(1, anim.karaokeProgress),
+        boxHeight
+      );
+      ctx.clip();
+      const karaokeTint =
+        overlay.color.toUpperCase() === '#FACC15' ? '#38BDF8' : '#FACC15';
+      ctx.fillStyle = karaokeTint;
+      ctx.shadowColor = karaokeTint;
+      ctx.shadowBlur = 6 * scaleFactor;
+      lines.forEach((line, index) => {
+        ctx.fillText(line, centerX, startY + index * lineHeight);
+      });
+      ctx.restore();
+    }
 
     ctx.restore();
 
@@ -2992,15 +3320,24 @@ export function renderEditorFrame(params: {
 
   // 5. Full-frame Reveal, Iris, Curtain, Fade & Cinema Ending Overlays
   if (effectItems.length > 0) {
-    drawFx34RevealAndClosures({
-      ctx,
-      canvasWidth,
-      canvasHeight,
-      effectItems,
-      currentTime,
-    });
+    ctx.save();
+    try {
+      resetCanvas2DState(ctx);
+      drawFx34RevealAndClosures({
+        ctx,
+        canvasWidth,
+        canvasHeight,
+        effectItems,
+        currentTime,
+      });
+    } finally {
+      ctx.restore();
+      resetCanvas2DState(ctx);
+    }
   }
-
-  ctx.restore();
+  } finally {
+    ctx.restore();
+    resetCanvas2DState(ctx);
+  }
   return {textBounds, overlayBounds};
 }
