@@ -7,6 +7,10 @@ import {
   type ChangeEvent,
 } from 'react';
 import {AlertTriangle, Trash2} from 'lucide-react';
+import {
+  AudioPreviewModal,
+  type AudioPreviewConfirmPayload,
+} from './components/AudioPreviewModal';
 import {BottomToolDock} from './components/BottomToolDock';
 import {ExportModal} from './components/ExportModal';
 import {Header, type ProjectSaveStatus} from './components/Header';
@@ -108,13 +112,20 @@ const SUPPORTED_IMAGE_MIME = new Set([
   'image/avif',
   'image/bmp',
 ]);
-const SUPPORTED_AUDIO_EXT = ['.mp3', '.wav'];
+const SUPPORTED_AUDIO_EXT = ['.mp3', '.wav', '.m4a', '.aac', '.ogg'];
 const SUPPORTED_AUDIO_MIME = new Set([
   'audio/mpeg',
   'audio/mp3',
   'audio/wav',
   'audio/x-wav',
   'audio/wave',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/x-m4a',
+  'audio/aac',
+  'audio/x-aac',
+  'audio/ogg',
+  'audio/vorbis',
 ]);
 
 function isSupportedVideo(file: File): boolean {
@@ -132,7 +143,8 @@ function isSupportedImage(file: File): boolean {
 }
 
 function isSupportedAudio(file: File): boolean {
-  if (SUPPORTED_AUDIO_MIME.has(file.type.toLowerCase())) return true;
+  const mime = file.type.toLowerCase();
+  if (mime.startsWith('audio/') || SUPPORTED_AUDIO_MIME.has(mime)) return true;
   const lower = file.name.toLowerCase();
   return SUPPORTED_AUDIO_EXT.some((ext) => lower.endsWith(ext));
 }
@@ -295,6 +307,9 @@ export default function App() {
   const [beatError, setBeatError] = useState<string | null>(null);
   const [isExtractingAudio, setIsExtractingAudio] = useState(false);
   const [audioToolError, setAudioToolError] = useState<string | null>(null);
+  const [pendingAudioAsset, setPendingAudioAsset] = useState<AudioAsset | null>(
+    null
+  );
 
   // Export Modal State
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -1618,11 +1633,17 @@ export default function App() {
     }));
   }, []);
 
-  // Audio Upload & Track Addition
+  // Audio Upload & Mandatory Preview/Trim Flow Before Track 2 Insertion
   const handleUploadAudioFiles = useCallback(
     async (fileList: FileList | File[]) => {
       const incoming = Array.from(fileList).filter(isSupportedAudio);
-      if (incoming.length === 0) return;
+      if (incoming.length === 0) {
+        setAudioToolError(
+          'Please select an audio file (.mp3, .wav, .m4a, .aac, .ogg).'
+        );
+        return;
+      }
+      setAudioToolError(null);
 
       const created: AudioAsset[] = await Promise.all(
         incoming.map(async (file) => {
@@ -1634,57 +1655,46 @@ export default function App() {
             name: file.name,
             url: objectUrl,
             size: file.size,
-            duration: Math.max(1, dur),
+            duration: Math.max(0.5, dur),
           };
         })
       );
 
       setAudioAssets((prev) => [...prev, ...created]);
-
-      setAudioClips((prev) => {
-        const lastEnd = prev.reduce(
-          (max, c) => Math.max(max, c.startTime + (c.trimEnd - c.trimStart)),
-          0
-        );
-        let cursor = prev.length === 0 ? 0 : lastEnd;
-        const nextClips: TimelineAudioClip[] = created.map((asset) => {
-          const clip: TimelineAudioClip = {
-            id: makeId('aclip'),
-            assetId: asset.id,
-            name: asset.name,
-            url: asset.url,
-            sourceDuration: asset.duration,
-            startTime: cursor,
-            trimStart: 0,
-            trimEnd: asset.duration,
-          };
-          cursor += asset.duration;
-          return clip;
-        });
-        if (nextClips[0]) {
-          setSelectedItem({track: 'audio', id: nextClips[0].id});
-        }
-        return [...prev, ...nextClips];
-      });
+      if (created[0]) {
+        setIsPlaying(false);
+        setPendingAudioAsset(created[0]);
+      }
     },
     []
   );
 
-  const handleAddAudioToTimeline = useCallback(
-    (asset: AudioAsset) => {
+  const handleAddAudioToTimeline = useCallback((asset: AudioAsset) => {
+    setAudioToolError(null);
+    setIsPlaying(false);
+    setPendingAudioAsset(asset);
+  }, []);
+
+  const handleConfirmAudioPreview = useCallback(
+    (payload: AudioPreviewConfirmPayload) => {
+      const safeStart = Math.max(0, payload.trimStart);
+      const safeEnd = Math.max(safeStart + 0.2, payload.trimEnd);
       const clip: TimelineAudioClip = {
         id: makeId('aclip'),
-        assetId: asset.id,
-        name: asset.name,
-        url: asset.url,
-        sourceDuration: asset.duration,
+        assetId: payload.asset.id,
+        name: payload.asset.name,
+        url: payload.asset.url,
+        sourceDuration: Math.max(payload.asset.duration, safeEnd),
         startTime: currentTime,
-        trimStart: 0,
-        trimEnd: asset.duration,
-        volume: 1,
+        trimStart: safeStart,
+        trimEnd: safeEnd,
+        volume: Math.max(0, Math.min(1.5, payload.volume)),
+        fadeIn: payload.fadeIn > 0 ? payload.fadeIn : undefined,
+        fadeOut: payload.fadeOut > 0 ? payload.fadeOut : undefined,
       };
       setAudioClips((prev) => [...prev, clip]);
       setSelectedItem({track: 'audio', id: clip.id});
+      setPendingAudioAsset(null);
     },
     [currentTime]
   );
@@ -3072,6 +3082,12 @@ export default function App() {
           </>
         )}
       </main>
+
+      <AudioPreviewModal
+        asset={pendingAudioAsset}
+        onConfirm={handleConfirmAudioPreview}
+        onCancel={() => setPendingAudioAsset(null)}
+      />
 
       <ExportModal
         isOpen={exportModalOpen}

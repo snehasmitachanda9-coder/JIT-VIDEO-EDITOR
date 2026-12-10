@@ -55,11 +55,12 @@ export interface ExportVideoResult {
 
 function chooseSupportedMimeType(): {mimeType: string; extension: string} {
   const candidates = [
-    {mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', extension: 'mp4'},
     {mimeType: 'video/mp4;codecs=avc1.42E01E,mp4a.40.2', extension: 'mp4'},
+    {mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', extension: 'mp4'},
+    {mimeType: 'video/mp4;codecs=avc1.42E01E', extension: 'mp4'},
+    {mimeType: 'video/mp4', extension: 'mp4'},
     {mimeType: 'video/webm;codecs=vp9,opus', extension: 'webm'},
     {mimeType: 'video/webm;codecs=vp8,opus', extension: 'webm'},
-    {mimeType: 'video/mp4', extension: 'mp4'},
     {mimeType: 'video/webm', extension: 'webm'},
   ];
 
@@ -76,23 +77,52 @@ function chooseSupportedMimeType(): {mimeType: string; extension: string} {
 
 function createHighBitrateRecorder(
   stream: MediaStream,
-  mimeType: string
+  mimeType: string,
+  videoBitsPerSecond: number
 ): MediaRecorder {
+  const audioBitsPerSecond = 192_000;
   try {
     return new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: 15_000_000,
-      audioBitsPerSecond: 192_000,
+      videoBitsPerSecond,
+      audioBitsPerSecond,
     });
   } catch {
     try {
       return new MediaRecorder(stream, {
         mimeType,
-        videoBitsPerSecond: 15_000_000,
+        videoBitsPerSecond,
       });
     } catch {
       return new MediaRecorder(stream, {mimeType});
     }
+  }
+}
+
+function createExportAudioContext(): AudioContext {
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as {webkitAudioContext: typeof AudioContext})
+      .webkitAudioContext;
+  try {
+    return new AudioCtx({sampleRate: 48000});
+  } catch {
+    return new AudioCtx();
+  }
+}
+
+async function decodeMediaAudioBuffer(
+  audioCtx: AudioContext,
+  url: string
+): Promise<AudioBuffer | null> {
+  try {
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const arrayBuffer = await response.arrayBuffer();
+    if (arrayBuffer.byteLength === 0) return null;
+    return await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+  } catch {
+    return null;
   }
 }
 
@@ -132,8 +162,15 @@ function seekMedia(media: HTMLMediaElement, targetTime: number): Promise<void> {
       resolve();
       return;
     }
-    const safeTarget = Math.max(0, targetTime);
-    if (Math.abs(media.currentTime - safeTarget) < 0.03 && media.readyState >= 2) {
+    const maxDur =
+      Number.isFinite(media.duration) && media.duration > 0
+        ? Math.max(0, media.duration - 0.005)
+        : Number.MAX_SAFE_INTEGER;
+    const safeTarget = Math.max(0, Math.min(maxDur, targetTime));
+    if (
+      Math.abs(media.currentTime - safeTarget) < 0.005 &&
+      media.readyState >= 2
+    ) {
       resolve();
       return;
     }
@@ -157,6 +194,15 @@ function seekMedia(media: HTMLMediaElement, targetTime: number): Promise<void> {
       finish();
     }
   });
+}
+
+interface ActiveBufferTrack {
+  source: AudioBufferSourceNode;
+  gain: GainNode;
+  clipId: string;
+  startCtxTime: number;
+  startOffsetSec: number;
+  lastRate: number;
 }
 
 export async function exportEditedVideo(
@@ -188,8 +234,13 @@ export async function exportEditedVideo(
     effectItems
   );
 
-  if (totalDuration <= 0 || (videoClips.length === 0 && overlayLayers.length === 0)) {
-    throw new Error('Add at least one video clip or overlay layer before exporting.');
+  if (
+    totalDuration <= 0 ||
+    (videoClips.length === 0 && overlayLayers.length === 0)
+  ) {
+    throw new Error(
+      'Add at least one video clip or overlay layer before exporting.'
+    );
   }
 
   const segments = computeVideoTimelineSegments(
@@ -197,8 +248,10 @@ export async function exportEditedVideo(
     audioSettings.playbackSpeed,
     effectItems
   );
-  const hasSpeedRamps = effectItems.some((e) => e.type === 'speed-ramp');
   const dims = ASPECT_RATIO_DIMENSIONS[aspectRatio];
+  const maxDim = Math.max(dims.width, dims.height);
+  const videoBitsPerSecond = maxDim >= 1080 ? 8_000_000 : 5_000_000;
+  const qualityLabel = maxDim >= 1080 ? '1080p Full HD' : '720p HD';
 
   const canvas = document.createElement('canvas');
   canvas.width = dims.width;
@@ -210,12 +263,15 @@ export async function exportEditedVideo(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
-  onProgress(2, `Loading media assets for ${dims.width}×${dims.height} 60fps render...`);
+  onProgress(
+    2,
+    `Loading media assets for ${dims.width}×${dims.height} 30fps HD render...`
+  );
   if (typeof document !== 'undefined' && document.fonts?.ready) {
     await document.fonts.ready.catch(() => undefined);
   }
 
-  const audioCtx = new AudioContext();
+  const audioCtx = createExportAudioContext();
   const destination = audioCtx.createMediaStreamDestination();
   const audioFx = new AudioEffectsGraph(audioCtx, destination);
   audioFx.updateVolumes({
@@ -228,24 +284,38 @@ export async function exportEditedVideo(
   });
   audioFx.updateEffects(audioSettings.effects);
 
-  // Primary & Outgoing video elements for seamless transitions
+  // Keep video elements muted so frame-accurate seeking never produces audio crackles
+  // or speaker double-routing; clip audio is decoded & mixed cleanly via 48kHz PCM buffers.
   const mainVideoEl = document.createElement('video');
   mainVideoEl.crossOrigin = 'anonymous';
   mainVideoEl.playsInline = true;
   mainVideoEl.preload = 'auto';
-  mainVideoEl.muted = false;
-  mainVideoEl.volume = 1;
-  mainVideoEl.playbackRate = audioSettings.playbackSpeed;
-
-  const mainVideoSource = audioCtx.createMediaElementSource(mainVideoEl);
-  mainVideoSource.connect(audioFx.videoInputGain);
+  mainVideoEl.muted = true;
 
   const outgoingVideoEl = document.createElement('video');
   outgoingVideoEl.crossOrigin = 'anonymous';
   outgoingVideoEl.playsInline = true;
   outgoingVideoEl.preload = 'auto';
   outgoingVideoEl.muted = true;
-  outgoingVideoEl.playbackRate = audioSettings.playbackSpeed;
+
+  // Pre-decode unique audio buffers for video clips and audio clips at 48kHz
+  const uniqueAudioUrls = new Set<string>();
+  for (const clip of videoClips) {
+    if (clip.kind === 'video' && !clip.reversed) {
+      uniqueAudioUrls.add(clip.url);
+    }
+  }
+  for (const ac of audioClips) {
+    uniqueAudioUrls.add(ac.url);
+  }
+
+  const decodedBufferMap = new Map<string, AudioBuffer | null>();
+  await Promise.all(
+    Array.from(uniqueAudioUrls).map(async (url) => {
+      const buf = await decodeMediaAudioBuffer(audioCtx, url);
+      decodedBufferMap.set(url, buf);
+    })
+  );
 
   // Preload freeze frame & photo images on main video track
   const freezeImageMap = new Map<string, HTMLImageElement>();
@@ -260,12 +330,13 @@ export async function exportEditedVideo(
     }
   }
 
-  // Per-clip audio elements so Music + multiple SFX can play simultaneously with Fade In/Out
-  const audioClipElements = new Map<
+  // Fallback <audio> elements only for audioClips that failed decodeAudioData
+  const fallbackAudioElements = new Map<
     string,
     {el: HTMLAudioElement; gainNode: GainNode}
   >();
   for (const ac of audioClips) {
+    if (decodedBufferMap.get(ac.url)) continue;
     const el = document.createElement('audio');
     el.crossOrigin = 'anonymous';
     el.preload = 'auto';
@@ -280,7 +351,7 @@ export async function exportEditedVideo(
     clipGain.connect(
       ac.isVoiceover ? audioFx.voiceoverInputGain : audioFx.musicInputGain
     );
-    audioClipElements.set(ac.id, {el, gainNode: clipGain});
+    fallbackAudioElements.set(ac.id, {el, gainNode: clipGain});
   }
 
   // Optional custom BG replacement asset element
@@ -292,9 +363,9 @@ export async function exportEditedVideo(
       mainBgRemoval.replacementType === 'video')
   ) {
     if (mainBgRemoval.replacementType === 'image') {
-      bgReplacementEl = await waitForImage(mainBgRemoval.replacementAssetUrl).catch(
-        () => null
-      );
+      bgReplacementEl = await waitForImage(
+        mainBgRemoval.replacementAssetUrl
+      ).catch(() => null);
     } else {
       const bgVid = document.createElement('video');
       bgVid.crossOrigin = 'anonymous';
@@ -335,18 +406,18 @@ export async function exportEditedVideo(
     }
   }
 
-  const hasAiSegmentation =
-    mainBgRemoval.mode === 'ai-person' ||
-    overlayLayers.some((l) => l.bgRemoval.mode === 'ai-person');
-
-  const canvasStream = canvas.captureStream(60);
+  const canvasStream = canvas.captureStream(30);
   const combinedStream = new MediaStream([
     ...canvasStream.getVideoTracks(),
     ...destination.stream.getAudioTracks(),
   ]);
 
   const {mimeType, extension} = chooseSupportedMimeType();
-  const recorder = createHighBitrateRecorder(combinedStream, mimeType);
+  const recorder = createHighBitrateRecorder(
+    combinedStream,
+    mimeType,
+    videoBitsPerSecond
+  );
 
   const chunks: BlobPart[] = [];
   recorder.ondataavailable = (event) => {
@@ -355,7 +426,31 @@ export async function exportEditedVideo(
     }
   };
 
+  let activeVideoTrack: ActiveBufferTrack | null = null;
+  const activeAudioTracks = new Map<string, ActiveBufferTrack>();
+
+  const stopBufferTrack = (track: ActiveBufferTrack | null) => {
+    if (!track) return;
+    try {
+      const now = audioCtx.currentTime;
+      track.gain.gain.cancelScheduledValues(now);
+      track.gain.gain.setTargetAtTime(0, now, 0.002);
+      track.source.stop(now + 0.015);
+    } catch {
+      try {
+        track.source.stop();
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const cleanup = () => {
+    stopBufferTrack(activeVideoTrack);
+    activeVideoTrack = null;
+    activeAudioTracks.forEach((t) => stopBufferTrack(t));
+    activeAudioTracks.clear();
+
     [mainVideoEl, outgoingVideoEl, ...overlayVideoElements].forEach((v) => {
       try {
         v.pause();
@@ -365,7 +460,7 @@ export async function exportEditedVideo(
         // ignore
       }
     });
-    audioClipElements.forEach(({el: a}) => {
+    fallbackAudioElements.forEach(({el: a}) => {
       try {
         a.pause();
         a.removeAttribute('src');
@@ -404,9 +499,9 @@ export async function exportEditedVideo(
     });
 
     recorder.start(200);
-    onProgress(5, 'Rendering 1080p Full HD Video... (5%)');
+    onProgress(5, `Rendering ${qualityLabel} Video... (5%)`);
 
-    const fps = hasAiSegmentation ? 24 : 60;
+    const fps = 30;
     const frameIntervalMs = 1000 / fps;
     let currentTimelineTime = 0;
     let frameIndex = 0;
@@ -423,7 +518,6 @@ export async function exportEditedVideo(
         throw new Error('Export cancelled.');
       }
 
-      const frameStartMs = performance.now();
       const videoState = resolveVideoStateAtTime(segments, currentTimelineTime);
       const seg = videoState.primary;
       const outSeg = videoState.outgoing;
@@ -438,18 +532,18 @@ export async function exportEditedVideo(
       );
 
       let primarySource: MediaSourceElement | null = null;
+      let expectedMainSrcTime = 0;
       if (seg) {
         if (seg.clip.kind === 'freeze' || seg.clip.kind === 'image') {
           primarySource = freezeImageMap.get(seg.clip.id) ?? null;
           if (!mainVideoEl.paused) mainVideoEl.pause();
         } else {
-          const expectedSrcTime = resolveSegmentSourceTime(
+          expectedMainSrcTime = resolveSegmentSourceTime(
             seg,
             currentTimelineTime,
             audioSettings.playbackSpeed,
             effectItems
           );
-          const mustFrameStep = hasAiSegmentation || Boolean(seg.clip.reversed);
 
           if (
             activeMainClipUrl !== seg.clip.url ||
@@ -460,30 +554,77 @@ export async function exportEditedVideo(
             mainVideoEl.src = seg.clip.url;
             mainVideoEl.load();
             await waitForMediaReady(mainVideoEl);
-            mainVideoEl.playbackRate = Math.min(4, effectiveRate);
-            await seekMedia(mainVideoEl, expectedSrcTime);
-            if (!mustFrameStep) {
-              void mainVideoEl.play().catch(() => {});
-            }
-          } else if (mustFrameStep) {
-            if (!mainVideoEl.paused) mainVideoEl.pause();
-            await seekMedia(mainVideoEl, expectedSrcTime);
-          } else {
-            if (Math.abs(mainVideoEl.playbackRate - effectiveRate) > 0.02) {
-              mainVideoEl.playbackRate = effectiveRate;
-            }
-            if (mainVideoEl.paused && !mainVideoEl.ended) {
-              void mainVideoEl.play().catch(() => {});
-            }
-            const driftThreshold = hasSpeedRamps ? 0.12 : 0.2;
-            if (Math.abs(mainVideoEl.currentTime - expectedSrcTime) > driftThreshold) {
-              await seekMedia(mainVideoEl, expectedSrcTime);
-            }
           }
+          if (!mainVideoEl.paused) mainVideoEl.pause();
+          await seekMedia(mainVideoEl, expectedMainSrcTime);
           primarySource = mainVideoEl;
         }
       } else if (!mainVideoEl.paused) {
         mainVideoEl.pause();
+      }
+
+      // Sync primary video segment PCM audio buffer smoothly without seek pops
+      const shouldPlayVideoAudio =
+        seg &&
+        seg.clip.kind === 'video' &&
+        !seg.clip.reversed &&
+        !audioSettings.videoMuted &&
+        decodedBufferMap.get(seg.clip.url);
+
+      if (shouldPlayVideoAudio && seg) {
+        const audioBuf = decodedBufferMap.get(seg.clip.url)!;
+        const needStart =
+          !activeVideoTrack || activeVideoTrack.clipId !== seg.clip.id;
+        const estimatedBufPos = activeVideoTrack
+          ? activeVideoTrack.startOffsetSec +
+            (audioCtx.currentTime - activeVideoTrack.startCtxTime) *
+              activeVideoTrack.lastRate
+          : 0;
+        const audioDrift = activeVideoTrack
+          ? Math.abs(estimatedBufPos - expectedMainSrcTime)
+          : 0;
+
+        if (needStart || audioDrift > 0.3) {
+          stopBufferTrack(activeVideoTrack);
+          activeVideoTrack = null;
+          const offset = Math.max(
+            0,
+            Math.min(audioBuf.duration - 0.02, expectedMainSrcTime)
+          );
+          if (offset < audioBuf.duration - 0.02) {
+            const src = audioCtx.createBufferSource();
+            src.buffer = audioBuf;
+            src.playbackRate.value = effectiveRate;
+            const gain = audioCtx.createGain();
+            const now = audioCtx.currentTime;
+            gain.gain.setValueAtTime(0, now);
+            gain.gain.linearRampToValueAtTime(1, now + 0.008);
+            src.connect(gain);
+            gain.connect(audioFx.videoInputGain);
+            src.start(now, offset);
+            activeVideoTrack = {
+              source: src,
+              gain,
+              clipId: seg.clip.id,
+              startCtxTime: now,
+              startOffsetSec: offset,
+              lastRate: effectiveRate,
+            };
+          }
+        } else if (
+          activeVideoTrack &&
+          Math.abs(activeVideoTrack.lastRate - effectiveRate) > 0.015
+        ) {
+          activeVideoTrack.source.playbackRate.setTargetAtTime(
+            effectiveRate,
+            audioCtx.currentTime,
+            0.015
+          );
+          activeVideoTrack.lastRate = effectiveRate;
+        }
+      } else if (activeVideoTrack) {
+        stopBufferTrack(activeVideoTrack);
+        activeVideoTrack = null;
       }
 
       let outgoingSource: MediaSourceElement | null = null;
@@ -498,40 +639,22 @@ export async function exportEditedVideo(
             audioSettings.playbackSpeed,
             effectItems
           );
-          const mustOutStep =
-            hasAiSegmentation || Boolean(outSeg.clip.reversed);
 
           if (activeOutgoingUrl !== outSeg.clip.url) {
             activeOutgoingUrl = outSeg.clip.url;
             outgoingVideoEl.src = outSeg.clip.url;
+            outgoingVideoEl.load();
             await waitForMediaReady(outgoingVideoEl);
-            outgoingVideoEl.playbackRate = Math.min(4, effectiveRate);
-            await seekMedia(outgoingVideoEl, expectedOutTime);
-            if (!mustOutStep) {
-              void outgoingVideoEl.play().catch(() => {});
-            }
-          } else if (mustOutStep) {
-            if (!outgoingVideoEl.paused) outgoingVideoEl.pause();
-            await seekMedia(outgoingVideoEl, expectedOutTime);
-          } else {
-            if (Math.abs(outgoingVideoEl.playbackRate - effectiveRate) > 0.02) {
-              outgoingVideoEl.playbackRate = effectiveRate;
-            }
-            const driftThreshold = hasSpeedRamps ? 0.12 : 0.2;
-            if (Math.abs(outgoingVideoEl.currentTime - expectedOutTime) > driftThreshold) {
-              await seekMedia(outgoingVideoEl, expectedOutTime);
-            }
-            if (outgoingVideoEl.paused && !outgoingVideoEl.ended) {
-              void outgoingVideoEl.play().catch(() => {});
-            }
           }
+          if (!outgoingVideoEl.paused) outgoingVideoEl.pause();
+          await seekMedia(outgoingVideoEl, expectedOutTime);
           outgoingSource = outgoingVideoEl;
         }
       } else if (!outgoingVideoEl.paused) {
         outgoingVideoEl.pause();
       }
 
-      // Sync overlay videos
+      // Sync overlay videos deterministically
       for (const layer of overlayLayers) {
         if (layer.kind !== 'video') continue;
         const vid = overlayElementsMap.get(layer.id);
@@ -547,12 +670,8 @@ export async function exportEditedVideo(
             layer.sourceDuration > 0
               ? targetOverlayTime % layer.sourceDuration
               : targetOverlayTime;
-          if (hasAiSegmentation || Math.abs(vid.currentTime - safeTime) > 0.22) {
-            await seekMedia(vid, safeTime);
-          }
-          if (!hasAiSegmentation && vid.paused) {
-            void vid.play().catch(() => {});
-          }
+          if (!vid.paused) vid.pause();
+          await seekMedia(vid, safeTime);
         } else if (!vid.paused) {
           vid.pause();
         }
@@ -561,13 +680,13 @@ export async function exportEditedVideo(
       // Sync all active audio, SFX & voiceover clips with Fade In/Out + Auto-Ducking
       let voiceoverActiveNow = false;
       for (const ac of audioClips) {
-        const entry = audioClipElements.get(ac.id);
-        if (!entry) continue;
-        const {el, gainNode} = entry;
         const dur = getAudioClipDuration(ac);
         const active =
           currentTimelineTime >= ac.startTime &&
           currentTimelineTime < ac.startTime + dur;
+        const decodedBuf = decodedBufferMap.get(ac.url);
+        const fallbackEntry = fallbackAudioElements.get(ac.id);
+
         if (active) {
           if (ac.isVoiceover && !audioSettings.voiceoverMuted) {
             voiceoverActiveNow = true;
@@ -580,25 +699,81 @@ export async function exportEditedVideo(
           if (fadeIn > 0 && elapsed < fadeIn) env *= elapsed / fadeIn;
           if (fadeOut > 0 && remaining < fadeOut) env *= remaining / fadeOut;
           const baseVol = Math.max(0, Math.min(1.5, ac.volume ?? 1));
-          gainNode.gain.setTargetAtTime(
-            baseVol * Math.max(0, Math.min(1, env)),
-            audioCtx.currentTime,
-            0.015
-          );
-
+          const targetClipGain = baseVol * Math.max(0, Math.min(1, env));
           const targetAudioTime = ac.trimStart + elapsed;
-          if (Math.abs(el.currentTime - targetAudioTime) > 0.22) {
-            try {
-              el.currentTime = targetAudioTime;
-            } catch {
-              // ignore
+
+          if (decodedBuf) {
+            let track = activeAudioTracks.get(ac.id) ?? null;
+            const estPos = track
+              ? track.startOffsetSec +
+                (audioCtx.currentTime - track.startCtxTime)
+              : 0;
+            const drift = track ? Math.abs(estPos - targetAudioTime) : 0;
+
+            if (!track || drift > 0.3) {
+              if (track) stopBufferTrack(track);
+              const offset = Math.max(
+                0,
+                Math.min(decodedBuf.duration - 0.02, targetAudioTime)
+              );
+              if (offset < decodedBuf.duration - 0.02) {
+                const src = audioCtx.createBufferSource();
+                src.buffer = decodedBuf;
+                const gain = audioCtx.createGain();
+                const now = audioCtx.currentTime;
+                gain.gain.setValueAtTime(0, now);
+                gain.gain.linearRampToValueAtTime(targetClipGain, now + 0.008);
+                src.connect(gain);
+                gain.connect(
+                  ac.isVoiceover
+                    ? audioFx.voiceoverInputGain
+                    : audioFx.musicInputGain
+                );
+                src.start(now, offset);
+                track = {
+                  source: src,
+                  gain,
+                  clipId: ac.id,
+                  startCtxTime: now,
+                  startOffsetSec: offset,
+                  lastRate: 1,
+                };
+                activeAudioTracks.set(ac.id, track);
+              }
+            } else {
+              track.gain.gain.setTargetAtTime(
+                targetClipGain,
+                audioCtx.currentTime,
+                0.012
+              );
+            }
+          } else if (fallbackEntry) {
+            const {el, gainNode} = fallbackEntry;
+            gainNode.gain.setTargetAtTime(
+              targetClipGain,
+              audioCtx.currentTime,
+              0.015
+            );
+            if (Math.abs(el.currentTime - targetAudioTime) > 0.22) {
+              try {
+                el.currentTime = targetAudioTime;
+              } catch {
+                // ignore
+              }
+            }
+            if (el.paused && !el.ended) {
+              void el.play().catch(() => {});
             }
           }
-          if (el.paused && !el.ended) {
-            void el.play().catch(() => {});
+        } else {
+          const track = activeAudioTracks.get(ac.id);
+          if (track) {
+            stopBufferTrack(track);
+            activeAudioTracks.delete(ac.id);
           }
-        } else if (!el.paused) {
-          el.pause();
+          if (fallbackEntry && !fallbackEntry.el.paused) {
+            fallbackEntry.el.pause();
+          }
         }
       }
 
@@ -641,7 +816,8 @@ export async function exportEditedVideo(
           : 0;
       const outgoingClipProgress =
         outSeg && outSeg.effectiveDuration > 0
-          ? (currentTimelineTime - outSeg.timelineStart) / outSeg.effectiveDuration
+          ? (currentTimelineTime - outSeg.timelineStart) /
+            outSeg.effectiveDuration
           : 1;
 
       ctx.imageSmoothingEnabled = true;
@@ -705,7 +881,7 @@ export async function exportEditedVideo(
         98,
         Math.max(5, Math.round((currentTimelineTime / totalDuration) * 93) + 5)
       );
-      onProgress(pct, `Rendering 1080p Full HD Video... (${pct}%)`);
+      onProgress(pct, `Rendering ${qualityLabel} Video... (${pct}%)`);
 
       if (currentTimelineTime >= totalDuration) {
         await new Promise((r) => setTimeout(r, 50));
@@ -714,18 +890,14 @@ export async function exportEditedVideo(
 
       frameIndex += 1;
       const targetNextWallMs = renderLoopStartMs + frameIndex * frameIntervalMs;
-      const waitMs = Math.max(0, targetNextWallMs - performance.now());
-      if (waitMs > 0) {
+      const waitMs = targetNextWallMs - performance.now();
+      if (waitMs > 1) {
         await new Promise((r) => setTimeout(r, waitMs));
       } else {
         await new Promise((r) => setTimeout(r, 0));
       }
 
-      const rawStepSec = (performance.now() - frameStartMs) / 1000;
-      const clampedStepSec = Math.min(0.1, Math.max(frameIntervalMs / 1000, rawStepSec));
-      const nextTime =
-        currentTimelineTime +
-        (hasAiSegmentation ? frameIntervalMs / 1000 : clampedStepSec);
+      const nextTime = frameIndex / fps;
       currentTimelineTime =
         currentTimelineTime < totalDuration && nextTime > totalDuration
           ? totalDuration
@@ -737,16 +909,20 @@ export async function exportEditedVideo(
       throw new Error('Export cancelled.');
     }
 
-    onProgress(99, 'Finalizing 1080p Full HD video file...');
+    onProgress(99, `Finalizing ${qualityLabel} video file...`);
+    stopBufferTrack(activeVideoTrack);
+    activeVideoTrack = null;
+    activeAudioTracks.forEach((t) => stopBufferTrack(t));
+    activeAudioTracks.clear();
     mainVideoEl.pause();
     outgoingVideoEl.pause();
-    audioClipElements.forEach(({el: a}) => {
+    fallbackAudioElements.forEach(({el: a}) => {
       if (!a.paused) a.pause();
     });
     if (recorder.state !== 'inactive') recorder.stop();
 
     const blob = await recorderStopped;
-    onProgress(100, '1080p Full HD Export complete!');
+    onProgress(100, `${qualityLabel} Export complete!`);
     return {blob, mimeType, extension};
   } finally {
     cleanup();

@@ -327,10 +327,20 @@ export class AudioEffectsGraph {
   private readonly reverbSendMusic: GainNode;
   private readonly convolver: ConvolverNode;
   private readonly reverbWetGain: GainNode;
+  private readonly limiter: DynamicsCompressorNode;
 
   constructor(ctx: AudioContext, destination: AudioNode) {
     this.ctx = ctx;
     this.destination = destination;
+
+    // Master anti-clipping limiter right before output destination
+    this.limiter = ctx.createDynamicsCompressor();
+    this.limiter.threshold.value = -1.5;
+    this.limiter.knee.value = 6;
+    this.limiter.ratio.value = 16;
+    this.limiter.attack.value = 0.001;
+    this.limiter.release.value = 0.08;
+    this.limiter.connect(destination);
 
     this.videoInputGain = ctx.createGain();
     this.musicInputGain = ctx.createGain();
@@ -365,12 +375,12 @@ export class AudioEffectsGraph {
     this.compressorWetGain.gain.value = 0;
 
     this.masterBus.connect(this.compressorBypassGain);
-    this.compressorBypassGain.connect(destination);
+    this.compressorBypassGain.connect(this.limiter);
 
     this.masterBus.connect(this.compressor);
     this.compressor.connect(this.compressorMakeupGain);
     this.compressorMakeupGain.connect(this.compressorWetGain);
-    this.compressorWetGain.connect(destination);
+    this.compressorWetGain.connect(this.limiter);
 
     // Echo / Delay bus with feedback & high-cut dampening
     this.echoSendVideo = ctx.createGain();
@@ -394,7 +404,7 @@ export class AudioEffectsGraph {
     this.delayTone.connect(this.delayFeedback);
     this.delayFeedback.connect(this.delayNode);
     this.delayTone.connect(this.echoWetGain);
-    this.echoWetGain.connect(destination);
+    this.echoWetGain.connect(this.limiter);
 
     // Procedural Stereo Reverb Convolver bus
     this.reverbSendVideo = ctx.createGain();
@@ -409,7 +419,7 @@ export class AudioEffectsGraph {
     this.reverbSendVideo.connect(this.convolver);
     this.reverbSendMusic.connect(this.convolver);
     this.convolver.connect(this.reverbWetGain);
-    this.reverbWetGain.connect(destination);
+    this.reverbWetGain.connect(this.limiter);
   }
 
   updateVolumes(params: {

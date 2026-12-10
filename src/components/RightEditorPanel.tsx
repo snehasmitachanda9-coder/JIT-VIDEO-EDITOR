@@ -2948,11 +2948,11 @@ export function RightEditorPanel({
               <input
                 ref={audioInputRef}
                 type="file"
-                accept="audio/mpeg,audio/wav,audio/mp3,.mp3,.wav"
+                accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg"
                 multiple
                 onChange={handleAudioFileChange}
                 className="sr-only"
-                aria-label="Upload MP3 or WAV audio files"
+                aria-label="Upload audio or music files"
               />
 
               <button
@@ -2961,7 +2961,7 @@ export function RightEditorPanel({
                 className="w-full py-2 px-3 rounded-lg border border-dashed border-zinc-700/80 bg-[#0D1015] hover:border-zinc-500 text-[11px] font-medium text-zinc-200 flex items-center justify-center gap-1.5"
               >
                 <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Upload MP3 / WAV</span>
+                <span>Upload Audio / Music</span>
               </button>
 
               {audioAssets.length > 0 && (

@@ -657,7 +657,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
       <input
         ref={audioInputRef}
         type="file"
-        accept="audio/mpeg,audio/mp3,audio/wav,.mp3,.wav"
+        accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg"
         multiple
         onChange={handleAudioFileChange}
         className="sr-only"
@@ -1276,7 +1276,7 @@ export function BottomToolDock(props: BottomToolDockProps) {
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-[11px] font-medium text-emerald-200 whitespace-nowrap shrink-0"
                   >
                     <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Upload MP3 / WAV</span>
+                    <span>Upload Audio / Music</span>
                   </button>
 
                   <button
